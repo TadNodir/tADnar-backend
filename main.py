@@ -8,6 +8,9 @@ import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from dotenv import load_dotenv
+from rate_limit import RateLimitMiddleware
+load_dotenv()
 
 WAVESPEED_API_KEY = os.getenv("WAVESPEED_API_KEY", "")
 WAVESPEED_BASE_URL = os.getenv("WAVESPEED_BASE_URL", "https://api.wavespeed.ai/api/v3")
@@ -22,10 +25,14 @@ if not WAVESPEED_API_KEY:
     # Do not crash at import time; allow local dev to start and fail on request.
     pass
 
-app = FastAPI(title="WaveAd Backend (V1)")
+app = FastAPI(title="tADnar Backend (V1)")
 
 app.add_middleware(
     CORSMiddleware,
+    RateLimitMiddleware,
+    max_requests=5,       # 5 generations
+    window_seconds=60,    # per 60 seconds
+    paths=["/jobs"],
     allow_origins=[o.strip() for o in ALLOWED_ORIGINS if o.strip()],
     allow_credentials=True,
     allow_methods=["*"],
@@ -71,11 +78,13 @@ async def submit_wavespeed_job(prompt: str, aspect_ratio: str) -> str:
         if r.status_code >= 400:
             raise RuntimeError(f"WaveSpeed submit failed: {r.status_code} {r.text}")
 
-        data = r.json()
-        # WaveSpeed returns an 'id' for the prediction/task in their examples.
-        task_id = data.get("id") or data.get("prediction_id") or data.get("task_id")
+        payload = r.json()
+
+        # WaveSpeed wraps everything in payload["data"]
+        data = payload.get("data", {})
+        task_id = data.get("id")
         if not task_id:
-            raise RuntimeError(f"WaveSpeed submit missing id. Response: {data}")
+            raise RuntimeError(f"WaveSpeed submit missing id. Response: {payload}")
         return task_id
 
 async def poll_wavespeed_result(task_id: str) -> str:
@@ -96,25 +105,20 @@ async def poll_wavespeed_result(task_id: str) -> str:
             if r.status_code >= 400:
                 raise RuntimeError(f"WaveSpeed poll failed: {r.status_code} {r.text}")
 
-            data = r.json()
+            payload = r.json()
+            data = payload.get("data", {})
+
             status = (data.get("status") or "").lower()
 
-            # Status values per WaveSpeed docs: created, processing, completed, failed
-            if status in ("created", "processing"):
-                await asyncio.sleep(POLL_INTERVAL_SEC)
-                continue
-
             if status == "failed":
-                err = data.get("error") or data.get("message") or "WaveSpeed failed"
+                err = data.get("error") or "WaveSpeed failed"
                 raise RuntimeError(err)
 
             if status == "completed":
                 outputs = data.get("outputs") or []
                 if not outputs:
-                    raise RuntimeError("WaveSpeed completed but no outputs returned.")
-                # outputs may contain URLs
+                    raise RuntimeError(f"WaveSpeed completed but no outputs. Response: {payload}")
                 return outputs[0]
-
             # Fallback if status is unexpected
             await asyncio.sleep(POLL_INTERVAL_SEC)
 
