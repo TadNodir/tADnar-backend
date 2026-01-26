@@ -2,6 +2,7 @@ import os
 import time
 import uuid
 import asyncio
+import logging
 from typing import Dict, Optional, Literal
 
 import httpx
@@ -12,6 +13,10 @@ from dotenv import load_dotenv
 from rate_limit import RateLimitMiddleware
 load_dotenv()
 
+logger = logging.getLogger("tadnar")
+if not logger.handlers:
+    logging.basicConfig(level=logging.INFO)
+
 WAVESPEED_API_KEY = os.getenv("WAVESPEED_API_KEY", "")
 WAVESPEED_BASE_URL = os.getenv("WAVESPEED_BASE_URL", "https://api.wavespeed.ai/api/v3")
 DEFAULT_DURATION = int(os.getenv("DEFAULT_DURATION", "8"))
@@ -20,6 +25,7 @@ DEFAULT_GENERATE_AUDIO = os.getenv("DEFAULT_GENERATE_AUDIO", "true").lower() == 
 POLL_INTERVAL_SEC = float(os.getenv("POLL_INTERVAL_SEC", "2.0"))
 MAX_POLL_SECONDS = int(os.getenv("MAX_POLL_SECONDS", "240"))  # 4 minutes
 ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "*").split(",")
+GENERIC_JOB_ERROR = "Job failed. Please try again later."
 
 if not WAVESPEED_API_KEY:
     # Do not crash at import time; allow local dev to start and fail on request.
@@ -27,14 +33,24 @@ if not WAVESPEED_API_KEY:
 
 app = FastAPI(title="tADnar Backend (V1)")
 
+# 1) Rate limiting (recommended to run early)
+app.add_middleware(
+    RateLimitMiddleware,
+    max_requests=5,
+    window_seconds=60,
+    paths=["/jobs"],
+)
+
+# 2) CORS
+clean_origins = [o.strip() for o in ALLOWED_ORIGINS if o.strip()]
+allow_credentials = "*" not in clean_origins
+if "*" in clean_origins:
+    # Browsers reject credentialed requests when allow_origins contains "*".
+    logger.warning("ALLOWED_ORIGINS contains '*'; disabling allow_credentials for CORS.")
 app.add_middleware(
     CORSMiddleware,
-    RateLimitMiddleware,
-    max_requests=5,       # 5 generations
-    window_seconds=60,    # per 60 seconds
-    paths=["/jobs"],
-    allow_origins=[o.strip() for o in ALLOWED_ORIGINS if o.strip()],
-    allow_credentials=True,
+    allow_origins=clean_origins,
+    allow_credentials=allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -133,8 +149,10 @@ async def run_job(job_id: str):
         JOBS[job_id]["status"] = "done"
         JOBS[job_id]["videoUrl"] = video_url
     except Exception as e:
+        logger.exception("Job %s failed: %s", job_id, e)
         JOBS[job_id]["status"] = "failed"
-        JOBS[job_id]["error"] = str(e)
+        # Avoid leaking internals to the client; keep details only in logs.
+        JOBS[job_id]["error"] = GENERIC_JOB_ERROR
 
 @app.post("/jobs", response_model=CreateJobResponse)
 async def create_job(req: CreateJobRequest):
