@@ -1,0 +1,51 @@
+{
+  "id": "example-project-001",
+  "created_at": 1738440000.0,
+  "updated_at": 1738440000.0,
+  "name": "Example Ad Project",
+  "duration_seconds": 21,
+  "base_seed": 123456,
+  "company_name": "Luminovo",
+  "website": "https://luminovo.ai",
+  "phone": "+49 89 123 456",
+  "email": "hello@luminovo.ai",
+  "address": null,
+  "address_source": null,
+  "offer_headline": "Smarter manufacturing starts here",
+  "offer_benefits": "Reduce sourcing time and improve margins",
+  "offer_cta": "Book a demo",
+  "visual_style": "premium, cinematic",
+  "segments": [
+    {
+      "index": 0,
+      "beat": "hook",
+      "duration_seconds": 7,
+      "seed": 0,
+      "prompt": "",
+      "status": "queued",
+      "clip_path": null,
+      "last_error": null
+    },
+    {
+      "index": 1,
+      "beat": "solution",
+      "duration_seconds": 7,
+      "seed": 0,
+      "prompt": "",
+      "status": "queued",
+      "clip_path": null,
+      "last_error": null
+    },
+    {
+      "index": 2,
+      "beat": "cta",
+      "duration_seconds": 7,
+      "seed": 0,
+      "prompt": "",
+      "status": "queued",
+      "clip_path": null,
+      "last_error": null
+    }
+  ],
+  "jobs": {}
+}

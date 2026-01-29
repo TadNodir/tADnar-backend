@@ -4,15 +4,23 @@ import uuid
 import asyncio
 import logging
 import re
-from typing import Dict, Optional, Literal, Any
+import math
+from typing import Dict, Optional, Literal, Any, List
 from urllib.parse import urlparse
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, UploadFile, File, Form, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 from rate_limit import RateLimitMiddleware
+
+from project_store import Project, Segment, JobStatus as ProjectJobStatus, save_project, load_project, update_job_status, get_job_status
+from seed import derive_seed
+from prompt_builder import build_segment_prompt
+from wavespeed_client import submit_text_to_video as submit_wavespeed_v2, poll_result as poll_wavespeed_v2, download_video as download_wavespeed_v2
+from renderer import render_final_video
+
 load_dotenv()
 
 logger = logging.getLogger("tadnar")
@@ -29,13 +37,19 @@ MAX_POLL_SECONDS = int(os.getenv("MAX_POLL_SECONDS", "240"))  # 4 minutes
 ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "*").split(",")
 SEARCHAPI_API_KEY = os.getenv("SEARCHAPI_API_KEY", "")
 SEARCHAPI_BASE_URL = os.getenv("SEARCHAPI_BASE_URL", "https://www.searchapi.io/api/v1/search")
+FFMPEG_PATH = os.getenv("FFMPEG_PATH", "ffmpeg")
+ADMIN_API_KEY = os.getenv("ADMIN_API_KEY", "")
+UPLOAD_MAX_MB = int(os.getenv("UPLOAD_MAX_MB", "25"))
+CLEANUP_MAX_AGE_HOURS = int(os.getenv("CLEANUP_MAX_AGE_HOURS", "72"))
+UPLOAD_RATE_LIMIT = int(os.getenv("UPLOAD_RATE_LIMIT", "10"))
+UPLOAD_RATE_WINDOW = int(os.getenv("UPLOAD_RATE_WINDOW", "60"))
 GENERIC_JOB_ERROR = "Job failed. Please try again later."
 
 if not WAVESPEED_API_KEY:
     # Do not crash at import time; allow local dev to start and fail on request.
     pass
 
-app = FastAPI(title="tADnar Backend (V1)")
+app = FastAPI(title="tADnar Backend (V1 + V2 Projects)")
 
 # 1) Rate limiting (recommended to run early)
 app.add_middleware(
@@ -99,9 +113,66 @@ class JobResponse(BaseModel):
     resolvedBusiness: Optional[ResolvedBusiness] = None
     finalPrompt: Optional[str] = None
     aspect_ratio: Optional[Literal["16:9"]] = None
+    jobType: Optional[str] = None
+    projectId: Optional[str] = None
+    segmentIndex: Optional[int] = None
+    outputPath: Optional[str] = None
+
+# V2 Project models
+class ProjectCreateRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    duration_seconds: int = Field(ge=6, le=600)
+    base_seed: Optional[int] = None
+
+    company_name: str
+    website: str
+    phone: Optional[str] = None
+    email: Optional[str] = None
+    address: Optional[str] = None
+    address_source: Optional[Literal["knowledge_graph"]] = None
+
+    offer_headline: Optional[str] = None
+    offer_benefits: Optional[str] = None
+    offer_cta: Optional[str] = None
+    visual_style: Optional[str] = None
+
+class ProjectCreateResponse(BaseModel):
+    project_id: str
+    segment_count: int
+
+class GenerateRequest(BaseModel):
+    force: Optional[bool] = False
+    dry_run: Optional[bool] = False
+
+class RefineRequest(BaseModel):
+    prompt_delta: str = Field(min_length=3, max_length=500)
+    dry_run: Optional[bool] = False
+
+class VariationRequest(BaseModel):
+    new_base_seed: Optional[int] = None
+    dry_run: Optional[bool] = False
+
+class RenderRequest(BaseModel):
+    banner_headline: Optional[str] = None
+    banner_cta: Optional[str] = None
+    logo_path: Optional[str] = None
+    crossfade_sec: Optional[float] = None
+    keep_generated_audio: Optional[bool] = True
+    music_path: Optional[str] = None
+    voiceover_path: Optional[str] = None
+    dry_run: Optional[bool] = False
+
+class UploadResponse(BaseModel):
+    path: str
+    filename: str
+    content_type: Optional[str] = None
 
 # In-memory store for V1 (replace with Postgres in V1.1)
 JOBS: Dict[str, Dict] = {}
+# In-memory jobs for project-based V2 (TODO: replace with persistent queue)
+PROJECT_JOBS: Dict[str, Dict] = {}
+UPLOAD_REQUESTS: Dict[str, List[float]] = {}
+
 
 def is_url_or_domain(q: str) -> bool:
     if not q:
@@ -111,6 +182,7 @@ def is_url_or_domain(q: str) -> bool:
     if q.startswith("http://") or q.startswith("https://"):
         return True
     return "." in q
+
 
 def parse_domain(url: Optional[str]) -> Optional[str]:
     if not url:
@@ -128,6 +200,7 @@ def parse_domain(url: Optional[str]) -> Optional[str]:
         return host or None
     except Exception:
         return None
+
 
 async def fetch_homepage_and_extract_email(url: Optional[str]) -> Optional[str]:
     if not url:
@@ -164,6 +237,7 @@ async def fetch_homepage_and_extract_email(url: Optional[str]) -> Optional[str]:
     if email_match:
         return email_match.group(0).strip()
     return None
+
 
 async def resolve_brand_via_searchapi(q: str) -> ResolvedBusiness:
     if not SEARCHAPI_API_KEY:
@@ -238,17 +312,16 @@ async def resolve_brand_via_searchapi(q: str) -> ResolvedBusiness:
 
     return ResolvedBusiness(query=q, picked=ResolvedBusinessPicked(**picked))
 
+
 def build_ad_prompt(resolved: ResolvedBusiness) -> str:
     picked = resolved.picked
     name = picked.name or "This business"
-    website = picked.website or ""
     category = picked.category or "business"
     description = picked.description or "premium service"
 
     prompt = (
         "8-second 16:9 premium cinematic commercial. "
         "High-end brand visuals, smooth camera movement, professional lighting. "
-        "Adults only; no minors."
         "No on-screen text, captions, letters, numbers, logos, or typography of any kind. "
         "Beat 1 (0-2s) Hook: attention-grabbing opener tied to the category. "
         f"Beat 2 (2-6s) Value: show what {name} does ({category}) and the core benefit: {description}. "
@@ -259,12 +332,13 @@ def build_ad_prompt(resolved: ResolvedBusiness) -> str:
         prompt = prompt[:1190].rstrip() + "..."
     return prompt
 
+
 async def submit_wavespeed_job(prompt: str, aspect_ratio: str) -> str:
     """
     Submits a Veo3 task to WaveSpeed. Returns prediction/task id.
-    Docs: POST /google/veo3
+    Docs: POST /google/veo3-fast
     """
-    url = f"{WAVESPEED_BASE_URL}/google/veo3"
+    url = f"{WAVESPEED_BASE_URL}/google/veo3-fast"
     headers = {"Authorization": f"Bearer {WAVESPEED_API_KEY}"}
     payload = {
         "prompt": prompt,
@@ -287,6 +361,7 @@ async def submit_wavespeed_job(prompt: str, aspect_ratio: str) -> str:
         if not task_id:
             raise RuntimeError(f"WaveSpeed submit missing id. Response: {payload}")
         return task_id
+
 
 async def poll_wavespeed_result(task_id: str) -> str:
     """
@@ -323,6 +398,7 @@ async def poll_wavespeed_result(task_id: str) -> str:
             # Fallback if status is unexpected
             await asyncio.sleep(POLL_INTERVAL_SEC)
 
+
 async def run_job(job_id: str):
     JOBS[job_id]["status"] = "running"
     try:
@@ -338,6 +414,7 @@ async def run_job(job_id: str):
         JOBS[job_id]["status"] = "failed"
         # Avoid leaking internals to the client; keep details only in logs.
         JOBS[job_id]["error"] = GENERIC_JOB_ERROR
+
 
 @app.post("/jobs", response_model=CreateJobResponse)
 async def create_job(req: CreateJobRequest):
@@ -382,28 +459,518 @@ async def create_job(req: CreateJobRequest):
 
     return CreateJobResponse(jobId=job_id, status="queued")
 
-@app.get("/jobs/{job_id}", response_model=JobResponse)
+
+@app.get("/jobs/{job_id}")
 async def get_job(job_id: str):
     job = JOBS.get(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
+    if job:
+        return JobResponse(
+            jobId=job_id,
+            status=job["status"],
+            videoUrl=job.get("videoUrl"),
+            error=job.get("error"),
+            inputMode=job.get("inputMode"),
+            query=job.get("query"),
+            resolvedBusiness=job.get("resolvedBusiness"),
+            finalPrompt=job.get("finalPrompt"),
+            aspect_ratio=job.get("aspect_ratio"),
+        )
 
-    return JobResponse(
-        jobId=job_id,
-        status=job["status"],
-        videoUrl=job.get("videoUrl"),
-        error=job.get("error"),
-        inputMode=job.get("inputMode"),
-        query=job.get("query"),
-        resolvedBusiness=job.get("resolvedBusiness"),
-        finalPrompt=job.get("finalPrompt"),
-        aspect_ratio=job.get("aspect_ratio"),
-    )
+    project_job = PROJECT_JOBS.get(job_id)
+    if project_job:
+        return JobResponse(
+            jobId=job_id,
+            status=project_job["status"],
+            jobType=project_job.get("type"),
+            projectId=project_job.get("project_id"),
+            segmentIndex=project_job.get("segment_index"),
+            outputPath=project_job.get("output_path"),
+            error=project_job.get("error"),
+        )
+
+    persisted = get_job_status(job_id)
+    if persisted:
+        return JobResponse(
+            jobId=job_id,
+            status=persisted["status"],
+            jobType="project",
+            projectId=persisted["project_id"],
+        )
+
+    raise HTTPException(status_code=404, detail="Job not found")
+
 
 @app.get("/healthz")
 async def healthz():
     return {"ok": True}
 
-@app.get("/v2/resolve", response_model=ResolvedBusiness)
+
+@app.on_event("startup")
+async def cleanup_startup():
+    _cleanup_old_files(os.path.join("data", "assets", "tmp"), CLEANUP_MAX_AGE_HOURS)
+    _cleanup_old_files(os.path.join("data", "assets", "renders"), CLEANUP_MAX_AGE_HOURS)
+    _cleanup_old_files(os.path.join("data", "assets", "uploads", "logo"), CLEANUP_MAX_AGE_HOURS)
+    _cleanup_old_files(os.path.join("data", "assets", "uploads", "music"), CLEANUP_MAX_AGE_HOURS)
+    _cleanup_old_files(os.path.join("data", "assets", "uploads", "voiceover"), CLEANUP_MAX_AGE_HOURS)
+
+
+@app.get("/resolve", response_model=ResolvedBusiness)
 async def resolve(q: str = Query(..., min_length=2, max_length=200)):
     return await resolve_brand_via_searchapi(q)
+
+
+def _safe_ext(filename: str) -> str:
+    base = os.path.basename(filename)
+    _, ext = os.path.splitext(base)
+    return ext.lower() if ext else ""
+
+
+def _require_api_key(x_api_key: Optional[str]) -> None:
+    if not ADMIN_API_KEY:
+        return
+    if not x_api_key or x_api_key != ADMIN_API_KEY:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+
+def _cleanup_old_files(path: str, max_age_hours: int) -> None:
+    if max_age_hours <= 0:
+        return
+    if not os.path.isdir(path):
+        return
+    cutoff = time.time() - (max_age_hours * 3600)
+    for name in os.listdir(path):
+        fp = os.path.join(path, name)
+        try:
+            if os.path.isfile(fp) and os.path.getmtime(fp) < cutoff:
+                os.remove(fp)
+        except Exception:
+            continue
+
+
+def _rate_limit_upload(client_ip: str) -> None:
+    now = time.time()
+    timestamps = UPLOAD_REQUESTS.get(client_ip, [])
+    timestamps = [t for t in timestamps if now - t < UPLOAD_RATE_WINDOW]
+    if len(timestamps) >= UPLOAD_RATE_LIMIT:
+        raise HTTPException(status_code=429, detail="Too many uploads. Please wait.")
+    timestamps.append(now)
+    UPLOAD_REQUESTS[client_ip] = timestamps
+
+
+@app.post("/assets/upload", response_model=UploadResponse)
+async def upload_asset(
+    file: UploadFile = File(...),
+    kind: str = Form(...),
+    x_api_key: Optional[str] = Header(default=None),
+):
+    _require_api_key(x_api_key)
+    client_ip = "unknown"
+    try:
+        client_ip = (file.headers.get("x-forwarded-for") or "").split(",")[0].strip() or client_ip
+    except Exception:
+        pass
+    _rate_limit_upload(client_ip)
+    kind = kind.lower()
+    if kind not in {"logo", "music", "voiceover"}:
+        raise HTTPException(status_code=400, detail="Invalid kind. Use logo|music|voiceover.")
+
+    ext = _safe_ext(file.filename or "")
+    if not ext:
+        raise HTTPException(status_code=400, detail="File extension required.")
+
+    allowed = {
+        "logo": {".png", ".jpg", ".jpeg"},
+        "music": {".mp3", ".wav", ".m4a"},
+        "voiceover": {".mp3", ".wav", ".m4a"},
+    }
+    if ext not in allowed[kind]:
+        raise HTTPException(status_code=400, detail="File type not allowed.")
+
+    if file.content_type:
+        valid_types = {
+            "logo": {"image/png", "image/jpeg"},
+            "music": {"audio/mpeg", "audio/wav", "audio/x-wav", "audio/mp4"},
+            "voiceover": {"audio/mpeg", "audio/wav", "audio/x-wav", "audio/mp4"},
+        }
+        if file.content_type not in valid_types[kind]:
+            raise HTTPException(status_code=400, detail="Invalid content type.")
+
+    safe_dir = os.path.join("data", "assets", "uploads", kind)
+    os.makedirs(safe_dir, exist_ok=True)
+
+    filename = f"{uuid.uuid4().hex}{ext}"
+    out_path = os.path.join(safe_dir, filename)
+
+    max_bytes = UPLOAD_MAX_MB * 1024 * 1024
+    size = 0
+    with open(out_path, "wb") as f:
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > max_bytes:
+                f.close()
+                try:
+                    os.remove(out_path)
+                except Exception:
+                    pass
+                raise HTTPException(status_code=413, detail="File too large.")
+            f.write(chunk)
+
+    return UploadResponse(path=out_path, filename=filename, content_type=file.content_type)
+
+
+@app.get("/assets/list")
+async def list_assets(kind: Optional[str] = None, x_api_key: Optional[str] = Header(default=None)):
+    _require_api_key(x_api_key)
+    base_dir = os.path.join("data", "assets", "uploads")
+    if kind:
+        kind = kind.lower()
+        if kind not in {"logo", "music", "voiceover"}:
+            raise HTTPException(status_code=400, detail="Invalid kind. Use logo|music|voiceover.")
+        base_dir = os.path.join(base_dir, kind)
+
+    if not os.path.isdir(base_dir):
+        return {"assets": []}
+
+    assets = []
+    for root, _, files in os.walk(base_dir):
+        for name in files:
+            assets.append(os.path.join(root, name))
+    return {"assets": assets}
+
+
+# -------- V2 Project-based long ad generation (Python only) --------
+
+def _plan_segments(duration_seconds: int) -> List[Segment]:
+    count = math.ceil(duration_seconds / 7)
+    beats: List[str]
+    if count == 1:
+        beats = ["hook"]
+    elif count == 2:
+        beats = ["hook", "cta"]
+    elif count == 3:
+        beats = ["hook", "solution", "cta"]
+    else:
+        beats = ["hook", "solution", "proof"] + ["cta"] * (count - 3)
+
+    segments: List[Segment] = []
+    for i in range(count):
+        duration = 7 if i < count - 1 else max(6, duration_seconds - 7 * (count - 1))
+        segments.append(
+            Segment(
+                index=i,
+                beat=beats[i],
+                duration_seconds=duration,
+                seed=0,
+                prompt="",
+                status="queued",
+            )
+        )
+    return segments
+
+
+def _create_project_from_request(req: ProjectCreateRequest) -> Project:
+    project_id = str(uuid.uuid4())
+    base_seed = req.base_seed if req.base_seed is not None else int(time.time()) % 1_000_000_000
+
+    address = req.address if req.address_source == "knowledge_graph" else None
+    address_source = req.address_source if req.address_source == "knowledge_graph" else None
+
+    segments = _plan_segments(req.duration_seconds)
+
+    project = Project(
+        id=project_id,
+        created_at=time.time(),
+        updated_at=time.time(),
+        name=req.name,
+        duration_seconds=req.duration_seconds,
+        base_seed=base_seed,
+        company_name=req.company_name,
+        website=req.website,
+        phone=req.phone,
+        email=req.email,
+        address=address,
+        address_source=address_source,
+        offer_headline=req.offer_headline,
+        offer_benefits=req.offer_benefits,
+        offer_cta=req.offer_cta,
+        visual_style=req.visual_style,
+        segments=segments,
+    )
+
+    # Fill seeds and prompts
+    for seg in project.segments:
+        seg.seed = derive_seed(project.id, project.base_seed, seg.index)
+        seg.prompt = build_segment_prompt(project, seg)
+
+    return project
+
+
+@app.post("/projects", response_model=ProjectCreateResponse)
+async def create_project(req: ProjectCreateRequest, x_api_key: Optional[str] = Header(default=None)):
+    _require_api_key(x_api_key)
+    project = _create_project_from_request(req)
+    save_project(project)
+    return ProjectCreateResponse(project_id=project.id, segment_count=len(project.segments))
+
+
+@app.get("/projects/{project_id}")
+async def get_project(project_id: str, x_api_key: Optional[str] = Header(default=None)):
+    _require_api_key(x_api_key)
+    try:
+        project = load_project(project_id)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return project
+
+
+@app.get("/projects/{project_id}/segments")
+async def list_segments(project_id: str, x_api_key: Optional[str] = Header(default=None)):
+    _require_api_key(x_api_key)
+    try:
+        project = load_project(project_id)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return {"project_id": project.id, "segments": [s.model_dump() for s in project.segments]}
+
+
+@app.post("/projects/{project_id}/generate")
+async def generate_segments(project_id: str, req: GenerateRequest = GenerateRequest(), x_api_key: Optional[str] = Header(default=None)):
+    _require_api_key(x_api_key)
+    if not WAVESPEED_API_KEY:
+        raise HTTPException(status_code=500, detail="Server misconfigured: WAVESPEED_API_KEY missing")
+    try:
+        project = load_project(project_id)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    if req.dry_run:
+        return {
+            "project_id": project.id,
+            "segments": [
+                {"index": s.index, "seed": s.seed, "prompt": s.prompt, "duration_seconds": s.duration_seconds}
+                for s in project.segments
+            ],
+        }
+
+    job_id = str(uuid.uuid4())
+    PROJECT_JOBS[job_id] = {"status": "queued", "type": "project_generate", "project_id": project_id}
+    update_job_status(project, job_id, "queued")
+
+    async def _run():
+        PROJECT_JOBS[job_id]["status"] = "running"
+        update_job_status(project, job_id, "running")
+        try:
+            os.makedirs(os.path.join("data", "assets", "segments"), exist_ok=True)
+            for seg in project.segments:
+                if seg.status == "done" and seg.clip_path and not req.force:
+                    continue
+                task_id = await submit_wavespeed_v2(seg.prompt, seg.seed, seg.duration_seconds, "16:9")
+                url = await poll_wavespeed_v2(task_id)
+                out_path = os.path.join("data", "assets", "segments", f"{project.id}_{seg.index}.mp4")
+                await download_wavespeed_v2(url, out_path)
+                seg.status = "done"
+                seg.clip_path = out_path
+                seg.last_error = None
+                save_project(project)
+
+            PROJECT_JOBS[job_id]["status"] = "done"
+            update_job_status(project, job_id, "done")
+        except Exception as e:
+            logger.exception("Project generation failed: %s", e)
+            PROJECT_JOBS[job_id]["status"] = "failed"
+            PROJECT_JOBS[job_id]["error"] = str(e)
+            update_job_status(project, job_id, "failed")
+
+    asyncio.create_task(_run())
+    return {"jobId": job_id}
+
+
+@app.post("/projects/{project_id}/segments/{segment_index}/refine")
+async def refine_segment(project_id: str, segment_index: int, req: RefineRequest, x_api_key: Optional[str] = Header(default=None)):
+    _require_api_key(x_api_key)
+    if not WAVESPEED_API_KEY:
+        raise HTTPException(status_code=500, detail="Server misconfigured: WAVESPEED_API_KEY missing")
+    try:
+        project = load_project(project_id)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    if segment_index < 0 or segment_index >= len(project.segments):
+        raise HTTPException(status_code=404, detail="Segment not found")
+
+    seg = project.segments[segment_index]
+    seg.prompt = build_segment_prompt(project, seg, prompt_delta=req.prompt_delta)
+    seg.status = "queued"
+    save_project(project)
+
+    if req.dry_run:
+        return {"segment_index": seg.index, "seed": seg.seed, "prompt": seg.prompt}
+
+    job_id = str(uuid.uuid4())
+    PROJECT_JOBS[job_id] = {
+        "status": "queued",
+        "type": "project_refine",
+        "project_id": project_id,
+        "segment_index": segment_index,
+    }
+    update_job_status(project, job_id, "queued")
+
+    async def _run():
+        PROJECT_JOBS[job_id]["status"] = "running"
+        update_job_status(project, job_id, "running")
+        try:
+            task_id = await submit_wavespeed_v2(seg.prompt, seg.seed, seg.duration_seconds, "16:9")
+            url = await poll_wavespeed_v2(task_id)
+            out_path = os.path.join("data", "assets", "segments", f"{project.id}_{seg.index}.mp4")
+            await download_wavespeed_v2(url, out_path)
+            seg.status = "done"
+            seg.clip_path = out_path
+            seg.last_error = None
+            save_project(project)
+
+            PROJECT_JOBS[job_id]["status"] = "done"
+            update_job_status(project, job_id, "done")
+        except Exception as e:
+            logger.exception("Project refine failed: %s", e)
+            PROJECT_JOBS[job_id]["status"] = "failed"
+            PROJECT_JOBS[job_id]["error"] = str(e)
+            update_job_status(project, job_id, "failed")
+
+    asyncio.create_task(_run())
+    return {"jobId": job_id}
+
+
+@app.post("/projects/{project_id}/variation")
+async def new_variation(project_id: str, req: VariationRequest = VariationRequest(), x_api_key: Optional[str] = Header(default=None)):
+    _require_api_key(x_api_key)
+    if not WAVESPEED_API_KEY:
+        raise HTTPException(status_code=500, detail="Server misconfigured: WAVESPEED_API_KEY missing")
+    try:
+        project = load_project(project_id)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    new_base_seed = req.new_base_seed if req.new_base_seed is not None else int(time.time()) % 1_000_000_000
+    if req.dry_run:
+        preview_segments = []
+        for seg in project.segments:
+            seed = derive_seed(project.id, new_base_seed, seg.index)
+            prompt = build_segment_prompt(project, seg)
+            preview_segments.append({"index": seg.index, "seed": seed, "prompt": prompt})
+        return {"project_id": project.id, "base_seed": new_base_seed, "segments": preview_segments}
+
+    project.base_seed = new_base_seed
+
+    for seg in project.segments:
+        seg.seed = derive_seed(project.id, project.base_seed, seg.index)
+        seg.prompt = build_segment_prompt(project, seg)
+        seg.status = "queued"
+        seg.clip_path = None
+
+    save_project(project)
+
+    job_id = str(uuid.uuid4())
+    PROJECT_JOBS[job_id] = {"status": "queued", "type": "project_variation", "project_id": project_id}
+    update_job_status(project, job_id, "queued")
+
+    async def _run():
+        PROJECT_JOBS[job_id]["status"] = "running"
+        update_job_status(project, job_id, "running")
+        try:
+            for seg in project.segments:
+                task_id = await submit_wavespeed_v2(seg.prompt, seg.seed, seg.duration_seconds, "16:9")
+                url = await poll_wavespeed_v2(task_id)
+                out_path = os.path.join("data", "assets", "segments", f"{project.id}_{seg.index}.mp4")
+                await download_wavespeed_v2(url, out_path)
+                seg.status = "done"
+                seg.clip_path = out_path
+                seg.last_error = None
+                save_project(project)
+
+            PROJECT_JOBS[job_id]["status"] = "done"
+            update_job_status(project, job_id, "done")
+        except Exception as e:
+            logger.exception("Project variation failed: %s", e)
+            PROJECT_JOBS[job_id]["status"] = "failed"
+            PROJECT_JOBS[job_id]["error"] = str(e)
+            update_job_status(project, job_id, "failed")
+
+    asyncio.create_task(_run())
+    return {"jobId": job_id}
+
+
+@app.post("/projects/{project_id}/render")
+async def render_project(project_id: str, req: RenderRequest = RenderRequest(), x_api_key: Optional[str] = Header(default=None)):
+    _require_api_key(x_api_key)
+    try:
+        project = load_project(project_id)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    if any(seg.status != "done" or not seg.clip_path for seg in project.segments):
+        raise HTTPException(status_code=400, detail="All segments must be generated before rendering")
+
+    if req.dry_run:
+        return {
+            "project_id": project.id,
+            "input_clips": [seg.clip_path for seg in project.segments if seg.clip_path],
+            "banner_headline": req.banner_headline or project.offer_headline,
+            "banner_cta": req.banner_cta or project.offer_cta,
+            "logo_path": req.logo_path,
+            "music_path": req.music_path,
+            "voiceover_path": req.voiceover_path,
+        }
+
+    job_id = str(uuid.uuid4())
+    PROJECT_JOBS[job_id] = {"status": "queued", "type": "project_render", "project_id": project_id}
+    update_job_status(project, job_id, "queued")
+
+    async def _run():
+        PROJECT_JOBS[job_id]["status"] = "running"
+        update_job_status(project, job_id, "running")
+        try:
+            os.makedirs(os.path.join("data", "assets", "renders"), exist_ok=True)
+            input_clips = [seg.clip_path for seg in project.segments if seg.clip_path]
+            output_path = os.path.join("data", "assets", "renders", f"{project.id}_{int(time.time())}.mp4")
+
+            contact_parts = [project.company_name, project.website, project.phone]
+            if project.address_source == "knowledge_graph" and project.address:
+                contact_parts.append(project.address)
+            if project.email:
+                contact_parts.append(project.email)
+            contact_line = " | ".join([p for p in contact_parts if p])
+
+            _cleanup_old_files(os.path.join("data", "assets", "tmp"), CLEANUP_MAX_AGE_HOURS)
+            _cleanup_old_files(os.path.join("data", "assets", "renders"), CLEANUP_MAX_AGE_HOURS)
+
+            render_final_video(
+                input_clips=input_clips,
+                output_path=output_path,
+                contact_line=contact_line,
+                banner_headline=req.banner_headline or project.offer_headline,
+                banner_cta=req.banner_cta or project.offer_cta,
+                logo_path=req.logo_path,
+                website_url=project.website,
+                crossfade_sec=req.crossfade_sec,
+                durations=[seg.duration_seconds for seg in project.segments],
+                music_path=req.music_path,
+                voiceover_path=req.voiceover_path,
+                keep_generated_audio=bool(req.keep_generated_audio),
+                ffmpeg_path=FFMPEG_PATH,
+            )
+
+            PROJECT_JOBS[job_id]["status"] = "done"
+            PROJECT_JOBS[job_id]["output_path"] = output_path
+            update_job_status(project, job_id, "done")
+        except Exception as e:
+            logger.exception("Project render failed: %s", e)
+            PROJECT_JOBS[job_id]["status"] = "failed"
+            PROJECT_JOBS[job_id]["error"] = str(e)
+            update_job_status(project, job_id, "failed")
+
+    asyncio.create_task(_run())
+    return {"jobId": job_id}
+
