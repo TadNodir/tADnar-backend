@@ -42,6 +42,20 @@ def _clip_has_audio(ffmpeg_path: str, clip_path: str) -> bool:
         return False
 
 
+def _supports_filter(ffmpeg_path: str, name: str) -> bool:
+    try:
+        result = subprocess.run(
+            [ffmpeg_path, "-hide_banner", "-filters"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        output = (result.stdout or "") + (result.stderr or "")
+        return f" {name} " in output
+    except Exception:
+        return False
+
+
 def render_final_video(
     input_clips: List[str],
     output_path: str,
@@ -77,7 +91,7 @@ def render_final_video(
 
     has_audio = all(_clip_has_audio(ffmpeg_path, clip) for clip in input_clips)
 
-    if crossfade_sec and crossfade_sec > 0:
+    if crossfade_sec and crossfade_sec > 0 and _supports_filter(ffmpeg_path, "xfade"):
         if not durations or len(durations) != input_count:
             raise ValueError("crossfade requires durations for all clips")
         # video xfade chain
