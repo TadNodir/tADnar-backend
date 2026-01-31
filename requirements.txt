@@ -6,3 +6,7 @@ qrcode==7.4.2
 pillow==10.4.0
 python-multipart==0.0.9
 imageio-ffmpeg==0.4.9
+SQLAlchemy==2.0.36
+psycopg[binary]==3.2.3
+redis==5.2.1
+rq==1.16.2

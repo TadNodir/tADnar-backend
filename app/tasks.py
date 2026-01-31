@@ -1,0 +1,200 @@
+import os
+import tempfile
+import shutil
+import uuid
+import logging
+from typing import List, Optional
+
+import httpx
+import subprocess
+from sqlalchemy import select
+
+from .db import db_session
+from .models import Job, Project, Segment
+
+logger = logging.getLogger("tadnar.worker")
+
+
+def _is_url(value: str) -> bool:
+    return value.startswith("http://") or value.startswith("https://")
+
+
+def _download_to_path(url: str, target_path: str) -> None:
+    with httpx.stream("GET", url, timeout=60) as response:
+        response.raise_for_status()
+        with open(target_path, "wb") as f:
+            for chunk in response.iter_bytes():
+                f.write(chunk)
+
+
+def _collect_segment_paths(segments: List[Segment], tmp_dir: str) -> List[str]:
+    paths: List[str] = []
+    for seg in segments:
+        if not seg.segment_video_url:
+            raise RuntimeError(f"Segment {seg.index} missing video_url")
+        if _is_url(seg.segment_video_url):
+            target = os.path.join(tmp_dir, f"segment-{seg.index}.mp4")
+            _download_to_path(seg.segment_video_url, target)
+            paths.append(target)
+        else:
+            paths.append(seg.segment_video_url)
+    return paths
+
+
+def _resolve_ffmpeg_path() -> str:
+    env_path = os.getenv("FFMPEG_PATH", "").strip()
+    if env_path and os.path.isfile(env_path):
+        return env_path
+    if env_path:
+        resolved = shutil.which(env_path)
+        if resolved:
+            return resolved
+    resolved = shutil.which("ffmpeg")
+    if resolved:
+        return resolved
+    try:
+        from imageio_ffmpeg import get_ffmpeg_exe
+
+        return get_ffmpeg_exe()
+    except Exception:
+        raise RuntimeError("ffmpeg not found. Set FFMPEG_PATH or install ffmpeg.")
+
+
+def _concat_demuxer(ffmpeg_path: str, input_clips: List[str], output_path: str) -> None:
+    concat_path = os.path.join(os.path.dirname(output_path), f"concat-{uuid.uuid4().hex}.txt")
+    with open(concat_path, "w", encoding="utf-8") as f:
+        for clip in input_clips:
+            f.write(f"file '{clip.replace(\"'\", \"'\\\\''\")}'\n")
+    try:
+        subprocess.run(
+            [
+                ffmpeg_path,
+                "-y",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                concat_path,
+                "-c",
+                "copy",
+                "-movflags",
+                "+faststart",
+                output_path,
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except subprocess.CalledProcessError:
+        # Fallback to re-encode when stream copy fails.
+        subprocess.run(
+            [
+                ffmpeg_path,
+                "-y",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                concat_path,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "20",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "+faststart",
+                output_path,
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    finally:
+        try:
+            os.remove(concat_path)
+        except Exception:
+            pass
+
+
+def _maybe_public_url(local_path: str) -> str:
+    base_url = os.getenv("STORAGE_PUBLIC_BASE_URL", "").rstrip("/")
+    if base_url:
+        rel = local_path.replace("\\", "/").lstrip("/")
+        return f"{base_url}/{rel}"
+    return local_path
+
+
+def render_project_job(job_id: str) -> None:
+    with db_session() as session:
+        job = session.get(Job, job_id)
+        if not job:
+            raise RuntimeError("Job not found")
+        if job.cancelled:
+            job.status = "failed"
+            job.error = "Job cancelled."
+            session.add(job)
+            return
+        job.status = "running"
+        job.progress = 5
+        session.add(job)
+
+    try:
+        with db_session() as session:
+            job = session.get(Job, job_id)
+            project = session.get(Project, job.project_id) if job else None
+            if not project:
+                raise RuntimeError("Project not found")
+            if job.cancelled:
+                job.status = "failed"
+                job.error = "Job cancelled."
+                session.add(job)
+                return
+
+            segments = list(session.scalars(select(Segment).where(Segment.project_id == project.id).order_by(Segment.index)))
+            if not segments or any(s.status != "done" or not s.segment_video_url for s in segments):
+                raise RuntimeError("All segments must be generated before rendering")
+
+            with tempfile.TemporaryDirectory(prefix="render-") as tmp_dir:
+                input_clips = _collect_segment_paths(segments, tmp_dir)
+                output_dir = os.path.join("data", "assets", "renders")
+                os.makedirs(output_dir, exist_ok=True)
+                output_path = os.path.join(output_dir, f"{project.id}_{uuid.uuid4().hex}.mp4")
+
+                contact_parts = [project.company_name, project.website, project.phone]
+                if project.address_source == "knowledge_graph" and project.address:
+                    contact_parts.append(project.address)
+                if project.email:
+                    contact_parts.append(project.email)
+                contact_line = " | ".join([p for p in contact_parts if p])
+
+                job.progress = 25
+                session.add(job)
+
+                ffmpeg_path = _resolve_ffmpeg_path()
+                _concat_demuxer(ffmpeg_path, input_clips, output_path)
+
+                job.progress = 90
+                public_url = _maybe_public_url(output_path)
+                project.render_video_url = public_url
+                job.video_url = public_url
+                job.status = "done"
+                job.progress = 100
+                session.add(project)
+                session.add(job)
+    except Exception as exc:
+        logger.exception("Render job failed: %s", exc)
+        with db_session() as session:
+            job = session.get(Job, job_id)
+            if job:
+                job.status = "failed"
+                job.error = str(exc)
+                session.add(job)

@@ -1,5 +1,7 @@
 ## tADnar Backend
 
+This backend now uses **Postgres + Redis (RQ)** for async rendering, so `POST /projects/{id}/render` returns quickly (202) and the worker builds the final video in the background.
+
 ### Existing V1/V2 (single clip)
 
 Resolve a domain:
@@ -105,14 +107,35 @@ GET /projects/{project_id}
 
 ---
 
+## Railway deployment
+
+Create two services:
+
+1) **API**
+```
+uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+2) **Worker**
+```
+python -m app.worker
+```
+
+Required env vars:
+- `DATABASE_URL` (Postgres)
+- `REDIS_URL` (Redis)
+- `CORS_ORIGINS` (e.g. `https://tadnar-ai.vercel.app`)
+- `WAVESPEED_API_KEY`
+- `SEARCHAPI_API_KEY`
+- `SEARCHAPI_BASE_URL`
+
+Optional:
+- `STORAGE_PUBLIC_BASE_URL` (if you serve files from a public base URL)
+- `FFMPEG_FONT_PATH` (if system fonts are missing)
+
 ## Notes
 - 16:9 only. Other aspect ratios are rejected.
 - Address is shown only if `address_source == "knowledge_graph"`.
 - Overlays (text/banner/logo/QR) are added in FFmpeg only.
-- FFmpeg is required for rendering. Set `FFMPEG_PATH` or install ffmpeg on the server.
-- Set `REQUIRE_FFMPEG=false` only if you want to allow segment generation when ffmpeg is missing.
-- Projects and job status are stored as JSON files under `data/projects/` (MVP).
-- TODO: replace in-memory jobs with a persistent queue.
-- Optional admin auth: set `ADMIN_API_KEY` and pass `X-API-Key` header for project/upload routes.
-- Upload rate limit: `UPLOAD_RATE_LIMIT` per `UPLOAD_RATE_WINDOW` seconds.
-- Startup cleanup removes old temp/render/upload files based on `CLEANUP_MAX_AGE_HOURS`.
+- Rendering happens in the worker queue (Redis RQ) to avoid request timeouts.
+- Projects, segments, and jobs are stored in Postgres.
