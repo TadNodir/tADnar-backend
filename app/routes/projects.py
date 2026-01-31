@@ -27,6 +27,7 @@ from wavespeed_client import (
     download_video as download_wavespeed,
 )
 from ..queue import get_queue
+from ..storage import is_r2_configured, upload_file
 
 router = APIRouter()
 
@@ -182,12 +183,14 @@ async def generate_segments(project_id: str, req: GenerateRequest = GenerateRequ
                 task_id = await submit_wavespeed(prompt, seed, duration, "16:9")
                 url = await poll_wavespeed(task_id)
                 out_path = f"data/assets/segments/{project_id}_{seg.index}.mp4"
+                __import__("os").makedirs("data/assets/segments", exist_ok=True)
                 await download_wavespeed(url, out_path)
+                video_url = upload_file(out_path, key=f"segments/{project_id}_{seg.index}.mp4") if is_r2_configured() else out_path
                 with db_session() as session:
                     db_seg = session.get(Segment, seg_id)
                     if db_seg:
                         db_seg.status = "done"
-                        db_seg.segment_video_url = out_path
+                        db_seg.segment_video_url = video_url
                         db_seg.last_error = None
                         session.add(db_seg)
 
@@ -248,12 +251,14 @@ async def refine_segment(project_id: str, segment_index: int, req: RefineRequest
             task_id = await submit_wavespeed(prompt, seed, duration, "16:9")
             url = await poll_wavespeed(task_id)
             out_path = f"data/assets/segments/{project_id}_{index}.mp4"
+            __import__("os").makedirs("data/assets/segments", exist_ok=True)
             await download_wavespeed(url, out_path)
+            video_url = upload_file(out_path, key=f"segments/{project_id}_{index}.mp4") if is_r2_configured() else out_path
             with db_session() as session:
                 seg = session.get(Segment, segment_id)
                 if seg:
                     seg.status = "done"
-                    seg.segment_video_url = out_path
+                    seg.segment_video_url = video_url
                     seg.last_error = None
                     session.add(seg)
                 job = session.get(Job, job_id)
@@ -325,12 +330,14 @@ async def new_variation(project_id: str, req: VariationRequest = VariationReques
                 task_id = await submit_wavespeed(prompt, seed, duration, "16:9")
                 url = await poll_wavespeed(task_id)
                 out_path = f"data/assets/segments/{project_id}_{index}.mp4"
+                __import__("os").makedirs("data/assets/segments", exist_ok=True)
                 await download_wavespeed(url, out_path)
+                video_url = upload_file(out_path, key=f"segments/{project_id}_{index}.mp4") if is_r2_configured() else out_path
                 with db_session() as session:
                     db_seg = session.get(Segment, seg_id)
                     if db_seg:
                         db_seg.status = "done"
-                        db_seg.segment_video_url = out_path
+                        db_seg.segment_video_url = video_url
                         db_seg.last_error = None
                         session.add(db_seg)
             with db_session() as session:

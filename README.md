@@ -146,3 +146,12 @@ Optional:
 - Overlays (text/banner/logo/QR) are added in FFmpeg only.
 - Rendering happens in the worker queue (Redis RQ) to avoid request timeouts.
 - Projects, segments, and jobs are stored in Postgres.
+
+## Backfill existing segments to R2
+
+If you have old projects whose `segment_video_url` points to local files,
+you can upload them to R2 and update the database:
+
+```
+python -m app.scripts.backfill_segments
+```
