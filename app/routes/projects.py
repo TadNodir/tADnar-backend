@@ -165,15 +165,26 @@ async def generate_segments(project_id: str, req: GenerateRequest = GenerateRequ
                 session.add(job)
 
         try:
-            for seg in segments:
-                if seg.status == "done" and seg.segment_video_url and not req.force:
-                    continue
-                task_id = await submit_wavespeed(seg.prompt, seg.seed, seg.duration_seconds, "16:9")
+            with db_session() as session:
+                segments = list(session.scalars(select(Segment).where(Segment.project_id == project_id).order_by(Segment.index)))
+                segment_ids = [s.id for s in segments]
+
+            for seg_id in segment_ids:
+                with db_session() as session:
+                    seg = session.get(Segment, seg_id)
+                    if not seg:
+                        continue
+                    if seg.status == "done" and seg.segment_video_url and not req.force:
+                        continue
+                    prompt = seg.prompt
+                    seed = seg.seed
+                    duration = seg.duration_seconds
+                task_id = await submit_wavespeed(prompt, seed, duration, "16:9")
                 url = await poll_wavespeed(task_id)
                 out_path = f"data/assets/segments/{project_id}_{seg.index}.mp4"
                 await download_wavespeed(url, out_path)
                 with db_session() as session:
-                    db_seg = session.get(Segment, seg.id)
+                    db_seg = session.get(Segment, seg_id)
                     if db_seg:
                         db_seg.status = "done"
                         db_seg.segment_video_url = out_path
@@ -208,6 +219,7 @@ async def refine_segment(project_id: str, segment_index: int, req: RefineRequest
 
         segment.prompt = build_segment_prompt(project, segment, prompt_delta=req.prompt_delta)
         segment.status = "queued"
+        segment_id = segment.id
         session.add(segment)
 
         if req.dry_run:
@@ -225,12 +237,20 @@ async def refine_segment(project_id: str, segment_index: int, req: RefineRequest
                 job.progress = 5
                 session.add(job)
         try:
-            task_id = await submit_wavespeed(segment.prompt, segment.seed, segment.duration_seconds, "16:9")
+            with db_session() as session:
+                seg = session.get(Segment, segment_id)
+                if not seg:
+                    raise RuntimeError("Segment not found")
+                prompt = seg.prompt
+                seed = seg.seed
+                duration = seg.duration_seconds
+                index = seg.index
+            task_id = await submit_wavespeed(prompt, seed, duration, "16:9")
             url = await poll_wavespeed(task_id)
-            out_path = f"data/assets/segments/{project_id}_{segment.index}.mp4"
+            out_path = f"data/assets/segments/{project_id}_{index}.mp4"
             await download_wavespeed(url, out_path)
             with db_session() as session:
-                seg = session.scalar(select(Segment).where(Segment.project_id == project_id, Segment.index == segment_index))
+                seg = session.get(Segment, segment_id)
                 if seg:
                     seg.status = "done"
                     seg.segment_video_url = out_path
@@ -272,11 +292,13 @@ async def new_variation(project_id: str, req: VariationRequest = VariationReques
 
         project.base_seed = new_base_seed
         session.add(project)
+        segment_ids = []
         for seg in segments:
             seg.seed = derive_seed(project_id, new_base_seed, seg.index)
             seg.prompt = build_segment_prompt(project, seg)
             seg.status = "queued"
             seg.segment_video_url = None
+            segment_ids.append(seg.id)
             session.add(seg)
 
         job_id = str(uuid.uuid4())
@@ -291,13 +313,21 @@ async def new_variation(project_id: str, req: VariationRequest = VariationReques
                 job.progress = 5
                 session.add(job)
         try:
-            for seg in segments:
-                task_id = await submit_wavespeed(seg.prompt, seg.seed, seg.duration_seconds, "16:9")
+            for seg_id in segment_ids:
+                with db_session() as session:
+                    seg = session.get(Segment, seg_id)
+                    if not seg:
+                        continue
+                    prompt = seg.prompt
+                    seed = seg.seed
+                    duration = seg.duration_seconds
+                    index = seg.index
+                task_id = await submit_wavespeed(prompt, seed, duration, "16:9")
                 url = await poll_wavespeed(task_id)
-                out_path = f"data/assets/segments/{project_id}_{seg.index}.mp4"
+                out_path = f"data/assets/segments/{project_id}_{index}.mp4"
                 await download_wavespeed(url, out_path)
                 with db_session() as session:
-                    db_seg = session.get(Segment, seg.id)
+                    db_seg = session.get(Segment, seg_id)
                     if db_seg:
                         db_seg.status = "done"
                         db_seg.segment_video_url = out_path

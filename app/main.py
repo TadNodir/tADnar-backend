@@ -4,7 +4,9 @@ from fastapi import FastAPI, Request, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from .db import Base, ENGINE
+from sqlalchemy import text
+
+from .db import Base, ENGINE, db_session
 from .routes import projects, jobs, resolve
 
 logging.basicConfig(level=logging.INFO)
@@ -39,6 +41,13 @@ async def startup():
 @app.get("/healthz")
 async def healthz():
     return {"ok": True}
+
+
+@app.get("/healthz/db")
+async def healthz_db():
+    with db_session() as session:
+        session.execute(text("SELECT 1"))
+    return {"ok": True, "db": "up"}
 
 
 app.include_router(resolve.router)

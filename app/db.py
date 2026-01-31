@@ -18,7 +18,7 @@ if not DATABASE_URL:
     raise RuntimeError("DATABASE_URL is required for Postgres persistence")
 
 ENGINE = create_engine(DATABASE_URL, pool_pre_ping=True)
-SessionLocal = sessionmaker(bind=ENGINE, autoflush=False, autocommit=False)
+SessionLocal = sessionmaker(bind=ENGINE, autoflush=False, autocommit=False, expire_on_commit=False)
 
 
 @contextmanager
