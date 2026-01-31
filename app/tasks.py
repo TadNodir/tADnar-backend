@@ -11,6 +11,7 @@ from sqlalchemy import select
 
 from .db import db_session
 from .models import Job, Project, Segment
+from .storage import is_r2_configured, upload_file
 
 logger = logging.getLogger("tadnar.worker")
 
@@ -64,7 +65,8 @@ def _concat_demuxer(ffmpeg_path: str, input_clips: List[str], output_path: str) 
     concat_path = os.path.join(os.path.dirname(output_path), f"concat-{uuid.uuid4().hex}.txt")
     with open(concat_path, "w", encoding="utf-8") as f:
         for clip in input_clips:
-            f.write(f"file '{clip.replace(\"'\", \"'\\\\''\")}'\n")
+            safe_clip = clip.replace("'", "'\\''")
+            f.write("file '{}'\n".format(safe_clip))
     try:
         subprocess.run(
             [
@@ -183,7 +185,10 @@ def render_project_job(job_id: str) -> None:
                 _concat_demuxer(ffmpeg_path, input_clips, output_path)
 
                 job.progress = 90
-                public_url = _maybe_public_url(output_path)
+                if is_r2_configured():
+                    public_url = upload_file(output_path, key=f"{project.id}_{uuid.uuid4().hex}.mp4")
+                else:
+                    public_url = _maybe_public_url(output_path)
                 project.render_video_url = public_url
                 job.video_url = public_url
                 job.status = "done"

@@ -130,6 +130,13 @@ Required env vars:
 - `SEARCHAPI_BASE_URL`
 
 Optional:
+- `R2_ENDPOINT` (e.g. `https://<accountid>.r2.cloudflarestorage.com`)
+- `R2_ACCESS_KEY_ID`
+- `R2_SECRET_ACCESS_KEY`
+- `R2_BUCKET`
+- `R2_PUBLIC_BASE_URL` (if bucket is public, e.g. `https://pub-<hash>.r2.dev`)
+- `R2_PREFIX` (default `renders`)
+- `R2_PRESIGN_TTL` (seconds, default 604800)
 - `STORAGE_PUBLIC_BASE_URL` (if you serve files from a public base URL)
 - `FFMPEG_FONT_PATH` (if system fonts are missing)
 
