@@ -1,4 +1,5 @@
 import os
+import shutil
 import time
 import uuid
 import asyncio
@@ -37,7 +38,29 @@ MAX_POLL_SECONDS = int(os.getenv("MAX_POLL_SECONDS", "240"))  # 4 minutes
 ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "*").split(",")
 SEARCHAPI_API_KEY = os.getenv("SEARCHAPI_API_KEY", "")
 SEARCHAPI_BASE_URL = os.getenv("SEARCHAPI_BASE_URL", "https://www.searchapi.io/api/v1/search")
-FFMPEG_PATH = os.getenv("FFMPEG_PATH", "ffmpeg")
+REQUIRE_FFMPEG = os.getenv("REQUIRE_FFMPEG", "true").lower() == "true"
+
+
+def _resolve_ffmpeg_path() -> Optional[str]:
+    env_path = os.getenv("FFMPEG_PATH", "").strip()
+    if env_path:
+        if os.path.isfile(env_path):
+            return env_path
+        resolved = shutil.which(env_path)
+        if resolved:
+            return resolved
+    resolved = shutil.which("ffmpeg")
+    if resolved:
+        return resolved
+    try:
+        from imageio_ffmpeg import get_ffmpeg_exe
+
+        return get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
+FFMPEG_PATH = _resolve_ffmpeg_path()
 ADMIN_API_KEY = os.getenv("ADMIN_API_KEY", "")
 UPLOAD_MAX_MB = int(os.getenv("UPLOAD_MAX_MB", "25"))
 CLEANUP_MAX_AGE_HOURS = int(os.getenv("CLEANUP_MAX_AGE_HOURS", "72"))
@@ -502,7 +525,7 @@ async def get_job(job_id: str):
 
 @app.get("/healthz")
 async def healthz():
-    return {"ok": True}
+    return {"ok": True, "ffmpeg": bool(FFMPEG_PATH), "ffmpeg_path": FFMPEG_PATH}
 
 
 @app.on_event("startup")
@@ -741,6 +764,11 @@ async def generate_segments(project_id: str, req: GenerateRequest = GenerateRequ
     _require_api_key(x_api_key)
     if not WAVESPEED_API_KEY:
         raise HTTPException(status_code=500, detail="Server misconfigured: WAVESPEED_API_KEY missing")
+    if REQUIRE_FFMPEG and not FFMPEG_PATH:
+        raise HTTPException(
+            status_code=500,
+            detail="FFmpeg not found. Install ffmpeg or set FFMPEG_PATH before generating segments.",
+        )
     try:
         project = load_project(project_id)
     except FileNotFoundError:
@@ -909,6 +937,12 @@ async def render_project(project_id: str, req: RenderRequest = RenderRequest(), 
         project = load_project(project_id)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Project not found")
+
+    if not FFMPEG_PATH:
+        raise HTTPException(
+            status_code=500,
+            detail="FFmpeg not found. Install ffmpeg or set FFMPEG_PATH on the server.",
+        )
 
     if any(seg.status != "done" or not seg.clip_path for seg in project.segments):
         raise HTTPException(status_code=400, detail="All segments must be generated before rendering")

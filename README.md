@@ -109,7 +109,9 @@ GET /projects/{project_id}
 - 16:9 only. Other aspect ratios are rejected.
 - Address is shown only if `address_source == "knowledge_graph"`.
 - Overlays (text/banner/logo/QR) are added in FFmpeg only.
-- Projects and job status are stored in SQLite at `data/projects.db` (MVP).
+- FFmpeg is required for rendering. Set `FFMPEG_PATH` or install ffmpeg on the server.
+- Set `REQUIRE_FFMPEG=false` only if you want to allow segment generation when ffmpeg is missing.
+- Projects and job status are stored as JSON files under `data/projects/` (MVP).
 - TODO: replace in-memory jobs with a persistent queue.
 - Optional admin auth: set `ADMIN_API_KEY` and pass `X-API-Key` header for project/upload routes.
 - Upload rate limit: `UPLOAD_RATE_LIMIT` per `UPLOAD_RATE_WINDOW` seconds.
