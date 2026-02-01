@@ -170,6 +170,7 @@ def render_project_job(job_id: str) -> None:
                 output_dir = os.path.join("data", "assets", "renders")
                 os.makedirs(output_dir, exist_ok=True)
                 output_path = os.path.join(output_dir, f"{project.id}_{uuid.uuid4().hex}.mp4")
+                logger.info("Render job %s output_path=%s", job_id, output_path)
 
                 contact_parts = [project.company_name, project.website, project.phone]
                 if project.address_source == "knowledge_graph" and project.address:
@@ -186,7 +187,9 @@ def render_project_job(job_id: str) -> None:
 
                 job.progress = 90
                 if is_r2_configured():
-                    public_url = upload_file(output_path, key=f"{project.id}_{uuid.uuid4().hex}.mp4")
+                    object_key = f"renders/{project.id}_{uuid.uuid4().hex}.mp4"
+                    public_url = upload_file(output_path, key=object_key)
+                    logger.info("Render job %s uploaded_url=%s", job_id, public_url)
                 else:
                     public_url = _maybe_public_url(output_path)
                 project.render_video_url = public_url

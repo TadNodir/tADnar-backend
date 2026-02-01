@@ -6,6 +6,7 @@ from typing import List, Optional
 
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import select
+import logging
 
 from ..db import db_session
 from ..models import Project, Segment, Job
@@ -30,6 +31,7 @@ from ..queue import get_queue
 from ..storage import is_r2_configured, upload_file
 
 router = APIRouter()
+logger = logging.getLogger("tadnar.api")
 
 WAVESPEED_API_KEY = None  # provided by client module via env
 DEFAULT_DURATION = int(__import__("os").getenv("DEFAULT_DURATION", "8"))
@@ -373,5 +375,6 @@ async def render_project(project_id: str, req: RenderRequest = RenderRequest()):
         session.add(job)
 
     queue = get_queue()
+    logger.info("Enqueue render job_id=%s project_id=%s", job_id, project_id)
     queue.enqueue("app.tasks.render_project_job", job_id, job_id=job_id)
     return {"job_id": job_id}
