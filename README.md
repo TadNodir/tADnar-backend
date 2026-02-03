@@ -138,7 +138,10 @@ Optional:
 - `R2_PREFIX` (default `renders`)
 - `R2_PRESIGN_TTL` (seconds, default 604800)
 - `STORAGE_PUBLIC_BASE_URL` (if you serve files from a public base URL)
-- `FFMPEG_FONT_PATH` (if system fonts are missing)
+- `ENDCARD_DURATION` (seconds, default 2.5)
+- `ENDCARD_FONT_PATH` (override font path for end-card text)
+- `LOGODEV_PUBLISHABLE_KEY` (for logo image fetch)
+- `LOGODEV_SECRET_KEY` (for brand search; keep server-only)
 
 ## Notes
 - 16:9 only. Other aspect ratios are rejected.

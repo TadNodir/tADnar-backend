@@ -12,6 +12,12 @@ from sqlalchemy import select
 from .db import db_session
 from .models import Job, Project, Segment
 from .storage import is_r2_configured, upload_file
+from .services.logodev import resolve_logo
+from .services.endcard import (
+    build_endcard_video,
+    append_endcard_with_transition,
+    concat_fallback,
+)
 
 logger = logging.getLogger("tadnar.worker")
 
@@ -185,13 +191,63 @@ def render_project_job(job_id: str) -> None:
                 ffmpeg_path = _resolve_ffmpeg_path()
                 _concat_demuxer(ffmpeg_path, input_clips, output_path)
 
+                final_path = output_path
+                logo_path = None
+                try:
+                    endcard_duration = float(os.getenv("ENDCARD_DURATION", "2.5"))
+                    if endcard_duration < 2.0 or endcard_duration > 3.5:
+                        endcard_duration = 2.5
+                    logo_path = resolve_logo(project.name, project.company_name, project.website)
+                    endcard_path = os.path.join(tmp_dir, f"endcard-{uuid.uuid4().hex}.mp4")
+                    endcard_clip = build_endcard_video(
+                        ffmpeg_path=ffmpeg_path,
+                        out_path=endcard_path,
+                        duration=endcard_duration,
+                        width=1920,
+                        height=1080,
+                        company_name=project.company_name,
+                        website=project.website,
+                        email=project.email,
+                        phone=project.phone,
+                        address=project.address if project.address_source == "knowledge_graph" else None,
+                        logo_path=logo_path,
+                    )
+                    with_endcard_path = os.path.join(output_dir, f"{project.id}_{uuid.uuid4().hex}_endcard.mp4")
+                    try:
+                        final_path = append_endcard_with_transition(
+                            ffmpeg_path=ffmpeg_path,
+                            main_video_path=output_path,
+                            endcard_path=endcard_clip,
+                            out_path=with_endcard_path,
+                            transition_sec=0.4,
+                        )
+                    except Exception:
+                        final_path = concat_fallback(
+                            ffmpeg_path=ffmpeg_path,
+                            main_video_path=output_path,
+                            endcard_path=endcard_clip,
+                            out_path=with_endcard_path,
+                        )
+                    if not os.path.isfile(final_path):
+                        final_path = output_path
+                    logger.info("Render job %s endcard_path=%s final_path=%s", job_id, endcard_clip, final_path)
+                except Exception as exc:
+                    logger.warning("End-card generation failed; using original render. err=%s", exc)
+                    final_path = output_path
+                finally:
+                    if logo_path:
+                        try:
+                            os.remove(logo_path)
+                        except Exception:
+                            pass
+
                 job.progress = 90
                 if is_r2_configured():
                     object_key = f"renders/{project.id}_{uuid.uuid4().hex}.mp4"
-                    public_url = upload_file(output_path, key=object_key)
+                    public_url = upload_file(final_path, key=object_key)
                     logger.info("Render job %s uploaded_url=%s", job_id, public_url)
                 else:
-                    public_url = _maybe_public_url(output_path)
+                    public_url = _maybe_public_url(final_path)
                 project.render_video_url = public_url
                 job.video_url = public_url
                 job.status = "done"
