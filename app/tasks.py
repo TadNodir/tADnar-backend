@@ -213,13 +213,16 @@ def render_project_job(job_id: str) -> None:
                         logo_path=logo_path,
                     )
                     with_endcard_path = os.path.join(output_dir, f"{project.id}_{uuid.uuid4().hex}_endcard.mp4")
+                    transition_sec = float(os.getenv("ENDCARD_TRANSITION_SEC", "0.8"))
+                    if transition_sec < 0.2 or transition_sec > 1.5:
+                        transition_sec = 0.8
                     try:
                         final_path = append_endcard_with_transition(
                             ffmpeg_path=ffmpeg_path,
                             main_video_path=output_path,
                             endcard_path=endcard_clip,
                             out_path=with_endcard_path,
-                            transition_sec=0.4,
+                            transition_sec=transition_sec,
                         )
                     except Exception as exc:
                         logger.warning("End-card xfade failed; trying concat. err=%s", exc)

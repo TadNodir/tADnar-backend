@@ -29,7 +29,7 @@ async def submit_text_to_video(prompt: str, seed: int, duration: int, aspect_rat
         "aspect_ratio": aspect_ratio,
         "duration": _clamp_duration(duration),
         "resolution": DEFAULT_RESOLUTION,
-        "generate_audio": DEFAULT_GENERATE_AUDIO,
+        "generate_audio": False,
     }
 
     async with httpx.AsyncClient(timeout=60) as client:

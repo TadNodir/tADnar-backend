@@ -101,12 +101,12 @@ def build_endcard_video(
     filter_parts = []
     input_video = "0:v"
     if logo_path:
-        filter_parts.append("[1:v]scale=240:-1[logo]")
-        filter_parts.append(f"[{input_video}][logo]overlay=80:80[base]")
+        filter_parts.append("[1:v]scale=520:-1[logo]")
+        filter_parts.append(f"[{input_video}][logo]overlay=(w-overlay_w)/2:220[base]")
         input_video = "base"
 
-    line_y = 420 if logo_path else 380
-    line_gap = 56
+    line_y = 700 if logo_path else 420
+    line_gap = 62
     text_blocks = [(company_line, 52)]
     if website_line:
         text_blocks.append((website_line, 34))
@@ -115,7 +115,7 @@ def build_endcard_video(
 
     current = input_video
     for idx, (text, size) in enumerate(text_blocks, start=1):
-        x_pos = "80" if logo_path else "(w-text_w)/2"
+        x_pos = "(w-text_w)/2"
         draw = (
             f"drawtext=fontfile={font_path}:text='{text}':x={x_pos}:y={line_y}:"
             f"fontsize={size}:fontcolor=white:line_spacing=6"

@@ -139,6 +139,7 @@ Optional:
 - `R2_PRESIGN_TTL` (seconds, default 604800)
 - `STORAGE_PUBLIC_BASE_URL` (if you serve files from a public base URL)
 - `ENDCARD_DURATION` (seconds, default 2.5)
+- `ENDCARD_TRANSITION_SEC` (seconds, default 0.8)
 - `ENDCARD_FONT_PATH` (override font path for end-card text)
 - `LOGODEV_PUBLISHABLE_KEY` (for logo image fetch)
 - `LOGODEV_SECRET_KEY` (for brand search; keep server-only)
