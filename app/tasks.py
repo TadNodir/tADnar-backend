@@ -221,7 +221,8 @@ def render_project_job(job_id: str) -> None:
                             out_path=with_endcard_path,
                             transition_sec=0.4,
                         )
-                    except Exception:
+                    except Exception as exc:
+                        logger.warning("End-card xfade failed; trying concat. err=%s", exc)
                         final_path = concat_fallback(
                             ffmpeg_path=ffmpeg_path,
                             main_video_path=output_path,

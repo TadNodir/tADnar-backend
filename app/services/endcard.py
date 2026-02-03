@@ -165,8 +165,11 @@ def build_endcard_video(
         out_path,
     ]
 
-    subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    return out_path
+    try:
+        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        return out_path
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(exc.stderr or "ffmpeg build_endcard failed") from exc
 
 
 def append_endcard_with_transition(
@@ -183,7 +186,11 @@ def append_endcard_with_transition(
 
     has_audio = _probe_has_audio(ffmpeg_path, main_video_path)
     offset = max(0.0, duration - transition_sec)
-    filter_parts = [f"[0:v][1:v]xfade=transition=fade:duration={transition_sec}:offset={offset}[v]"]
+    filter_parts = [
+        "[0:v]scale=1920:1080,setsar=1[base]",
+        "[1:v]scale=1920:1080,setsar=1[ec]",
+        f"[base][ec]xfade=transition=fade:duration={transition_sec}:offset={offset}[v]",
+    ]
 
     maps = ["-map", "[v]"]
     if has_audio:
@@ -217,8 +224,11 @@ def append_endcard_with_transition(
         "+faststart",
         out_path,
     ]
-    subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    return out_path
+    try:
+        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        return out_path
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(exc.stderr or "ffmpeg append_endcard failed") from exc
 
 
 def concat_fallback(
@@ -231,7 +241,7 @@ def concat_fallback(
     concat_path = os.path.join(os.path.dirname(out_path), f"endcard-concat-{uuid.uuid4().hex}.txt")
     with open(concat_path, "w", encoding="utf-8") as f:
         for clip in (main_video_path, endcard_path):
-            safe_clip = clip.replace("'", "'\\''")
+            safe_clip = os.path.abspath(clip).replace("'", "'\\''")
             f.write("file '{}'\n".format(safe_clip))
     try:
         subprocess.run(
@@ -244,6 +254,8 @@ def concat_fallback(
                 "0",
                 "-i",
                 concat_path,
+                "-vf",
+                "scale=1920:1080,setsar=1",
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -263,6 +275,8 @@ def concat_fallback(
             stderr=subprocess.PIPE,
             text=True,
         )
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(exc.stderr or "ffmpeg concat_endcard failed") from exc
     finally:
         try:
             os.remove(concat_path)
