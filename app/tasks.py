@@ -3,6 +3,9 @@ import tempfile
 import shutil
 import uuid
 import logging
+import hashlib
+import json
+import time
 from typing import List, Optional
 
 import httpx
@@ -13,11 +16,10 @@ from .db import db_session
 from .models import Job, Project, Segment
 from .storage import is_r2_configured, upload_file
 from .services.logodev import resolve_logo
-from .services.endcard import (
-    build_endcard_video,
-    append_endcard_with_transition,
-    concat_fallback,
-)
+from .services.endcard import build_endcard_video, append_endcard_with_transition, concat_fallback
+from .services.ad_script import generate_ad_script
+from .services.tts_elevenlabs import synthesize_speech
+from .services.audio_post import strip_audio, measure_duration, loop_or_trim_audio, mix_voiceover
 
 logger = logging.getLogger("tadnar.worker")
 
@@ -141,6 +143,22 @@ def _maybe_public_url(local_path: str) -> str:
     return local_path
 
 
+def _pick_music_track(project_id: str) -> Optional[str]:
+    enabled = os.getenv("ENABLE_MUSIC_BED", "false").lower() == "true"
+    library_dir = os.getenv("MUSIC_LIBRARY_DIR", "").strip()
+    if not enabled or not library_dir or not os.path.isdir(library_dir):
+        return None
+    tracks = [
+        os.path.join(library_dir, f)
+        for f in os.listdir(library_dir)
+        if f.lower().endswith((".mp3", ".wav"))
+    ]
+    if not tracks:
+        return None
+    idx = int(hashlib.md5(project_id.encode("utf-8")).hexdigest(), 16) % len(tracks)
+    return tracks[idx]
+
+
 def render_project_job(job_id: str) -> None:
     with db_session() as session:
         job = session.get(Job, job_id)
@@ -234,7 +252,7 @@ def render_project_job(job_id: str) -> None:
                         )
                     if not os.path.isfile(final_path):
                         final_path = output_path
-                    logger.info("Render job %s endcard_path=%s final_path=%s", job_id, endcard_clip, final_path)
+                    logger.info("Render job %s endcard_final=%s", job_id, final_path)
                 except Exception as exc:
                     logger.warning("End-card generation failed; using original render. err=%s", exc)
                     final_path = output_path
@@ -244,6 +262,103 @@ def render_project_job(job_id: str) -> None:
                             os.remove(logo_path)
                         except Exception:
                             pass
+
+                # Task 2: remove Veo audio + add optional VO/music
+                voiced_path = final_path
+                silent_path = None
+                enable_voiceover = os.getenv("ENABLE_VOICEOVER", "true").lower() == "true"
+                try:
+                    if not enable_voiceover:
+                        raise RuntimeError("Voiceover disabled by ENABLE_VOICEOVER")
+                    duration_sec = measure_duration(final_path)
+                    silent_path = os.path.join(tmp_dir, f"silent-{uuid.uuid4().hex}.mp4")
+                    strip_started = time.time()
+                    strip_audio(final_path, silent_path)
+                    logger.info("Render job %s strip audio %.2fs", job_id, time.time() - strip_started)
+
+                    company_info = {
+                        "name": project.company_name,
+                        "website": project.website,
+                        "email": project.email,
+                        "phone": project.phone,
+                        "address": project.address if project.address_source == "knowledge_graph" else None,
+                        "key_offer": project.offer_headline or project.offer_benefits,
+                        "industry": None,
+                        "cta": project.offer_cta or "Learn more",
+                    }
+
+                    script_started = time.time()
+                    script_obj = generate_ad_script(company_info, duration_sec)
+                    logger.info("Render job %s script generation %.2fs", job_id, time.time() - script_started)
+                    script_text = script_obj["script"]
+                    script_path = os.path.join(output_dir, f"{project.id}_{uuid.uuid4().hex}_ad_script.txt")
+                    with open(script_path, "w", encoding="utf-8") as f:
+                        f.write(script_text)
+
+                    voice_tmp = os.path.join(tmp_dir, f"voice-{uuid.uuid4().hex}.mp3")
+                    tts_started = time.time()
+                    tts_meta = synthesize_speech(script_text, voice_tmp)
+                    logger.info("Render job %s TTS %.2fs", job_id, time.time() - tts_started)
+                    voice_path = tts_meta["audio_path"]
+                    voice_duration = measure_duration(voice_path)
+
+                    if voice_duration > duration_sec + 0.5:
+                        script_started = time.time()
+                        shortened = generate_ad_script(company_info, max(4.0, duration_sec - 1.0))
+                        logger.info("Render job %s script regen %.2fs", job_id, time.time() - script_started)
+                        script_text = shortened["script"]
+                        with open(script_path, "w", encoding="utf-8") as f:
+                            f.write(script_text)
+                        tts_started = time.time()
+                        tts_meta = synthesize_speech(script_text, voice_tmp)
+                        logger.info("Render job %s TTS regen %.2fs", job_id, time.time() - tts_started)
+                        voice_path = tts_meta["audio_path"]
+
+                    music_track = _pick_music_track(project.id)
+                    music_path = None
+                    if music_track:
+                        music_path = os.path.join(tmp_dir, f"music-{uuid.uuid4().hex}.aac")
+                        loop_or_trim_audio(music_track, duration_sec, music_path)
+
+                    target_lufs = float(os.getenv("TARGET_LOUDNESS_LUFS", "-16"))
+                    ducking_db = float(os.getenv("DUCKING_DB", "10"))
+                    music_gain_db = float(os.getenv("MUSIC_GAIN_DB", "-18"))
+
+                    voiced_path = os.path.join(output_dir, f"{project.id}_{uuid.uuid4().hex}_vo.mp4")
+                    mix_started = time.time()
+                    mix_voiceover(
+                        silent_path,
+                        voice_path,
+                        voiced_path,
+                        music_path=music_path,
+                        target_lufs=target_lufs,
+                        ducking_db=ducking_db,
+                        music_gain_db=music_gain_db,
+                        duration_sec=duration_sec,
+                    )
+                    logger.info("Render job %s ffmpeg mix %.2fs", job_id, time.time() - mix_started)
+
+                    meta_path = os.path.join(output_dir, f"{project.id}_{uuid.uuid4().hex}_vo_meta.json")
+                    with open(meta_path, "w", encoding="utf-8") as f:
+                        json.dump(
+                            {
+                                "provider": tts_meta.get("provider"),
+                                "voice_id": tts_meta.get("voice_id"),
+                                "duration_sec": duration_sec,
+                                "script_len": len(script_text.split()),
+                                "elapsed_sec": script_obj.get("elapsed_sec"),
+                            },
+                            f,
+                            indent=2,
+                        )
+                except Exception as exc:
+                    logger.warning("Voiceover pipeline failed; using silent/original render. err=%s", exc)
+                    if silent_path and os.path.isfile(silent_path):
+                        voiced_path = silent_path
+                    else:
+                        voiced_path = final_path
+
+                final_path = voiced_path if os.path.isfile(voiced_path) else final_path
 
                 job.progress = 90
                 if is_r2_configured():

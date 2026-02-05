@@ -283,3 +283,56 @@ def concat_fallback(
         except Exception:
             pass
     return out_path
+
+
+def concat_videos_scale(
+    *,
+    ffmpeg_path: str,
+    clips: list[str],
+    out_path: str,
+    scale: str = "1920:1080",
+) -> str:
+    if len(clips) < 2:
+        raise RuntimeError("Need at least two clips to concat")
+    concat_path = os.path.join(os.path.dirname(out_path), f"concat-{uuid.uuid4().hex}.txt")
+    with open(concat_path, "w", encoding="utf-8") as f:
+        for clip in clips:
+            safe_clip = os.path.abspath(clip).replace("'", "'\\''")
+            f.write("file '{}'\n".format(safe_clip))
+    try:
+        subprocess.run(
+            [
+                ffmpeg_path,
+                "-y",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                concat_path,
+                "-vf",
+                f"scale={scale},setsar=1",
+                "-an",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "20",
+                "-movflags",
+                "+faststart",
+                out_path,
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(exc.stderr or "ffmpeg concat_videos_scale failed") from exc
+    finally:
+        try:
+            os.remove(concat_path)
+        except Exception:
+            pass
+    return out_path

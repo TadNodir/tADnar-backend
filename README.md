@@ -139,10 +139,21 @@ Optional:
 - `R2_PRESIGN_TTL` (seconds, default 604800)
 - `STORAGE_PUBLIC_BASE_URL` (if you serve files from a public base URL)
 - `ENDCARD_DURATION` (seconds, default 2.5)
-- `ENDCARD_TRANSITION_SEC` (seconds, default 0.8)
 - `ENDCARD_FONT_PATH` (override font path for end-card text)
 - `LOGODEV_PUBLISHABLE_KEY` (for logo image fetch)
 - `LOGODEV_SECRET_KEY` (for brand search; keep server-only)
+- `OPENAI_API_KEY` (script generation)
+- `OPENAI_SCRIPT_MODEL` (optional, default gpt-4o-mini)
+- `ELEVENLABS_API_KEY` (voiceover)
+- `ELEVENLABS_VOICE_ID` (optional)
+- `ELEVENLABS_MODEL_ID` (optional)
+- `ELEVENLABS_VOICE_SETTINGS_JSON` (optional JSON string)
+- `ENABLE_VOICEOVER` (true/false, default true)
+- `ENABLE_MUSIC_BED` (true/false)
+- `MUSIC_LIBRARY_DIR` (path to mp3/wav tracks)
+- `TARGET_LOUDNESS_LUFS` (default -16)
+- `DUCKING_DB` (default 10)
+- `MUSIC_GAIN_DB` (default -18)
 
 ## Notes
 - 16:9 only. Other aspect ratios are rejected.
