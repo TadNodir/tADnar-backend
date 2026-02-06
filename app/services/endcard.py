@@ -102,7 +102,7 @@ def build_endcard_video(
     input_video = "0:v"
     if logo_path:
         filter_parts.append("[1:v]scale=520:-1[logo]")
-        filter_parts.append(f"[{input_video}][logo]overlay=(w-overlay_w)/2:220[base]")
+        filter_parts.append(f"[{input_video}][logo]overlay=(main_w-overlay_w)/2:220[base]")
         input_video = "base"
 
     line_y = 700 if logo_path else 420
@@ -156,6 +156,8 @@ def build_endcard_video(
         "veryfast",
         "-crf",
         "20",
+        "-pix_fmt",
+        "yuv420p",
         "-c:a",
         "aac",
         "-b:a",
@@ -187,8 +189,8 @@ def append_endcard_with_transition(
     has_audio = _probe_has_audio(ffmpeg_path, main_video_path)
     offset = max(0.0, duration - transition_sec)
     filter_parts = [
-        "[0:v]scale=1920:1080,setsar=1[base]",
-        "[1:v]scale=1920:1080,setsar=1[ec]",
+        "[0:v]scale=1920:1080,setsar=1,fps=30,settb=1/30[base]",
+        "[1:v]scale=1920:1080,setsar=1,fps=30,settb=1/30[ec]",
         f"[base][ec]xfade=transition=fade:duration={transition_sec}:offset={offset}[v]",
     ]
 
@@ -216,6 +218,8 @@ def append_endcard_with_transition(
         "veryfast",
         "-crf",
         "20",
+        "-pix_fmt",
+        "yuv420p",
         "-c:a",
         "aac",
         "-b:a",
@@ -262,6 +266,8 @@ def concat_fallback(
                 "veryfast",
                 "-crf",
                 "20",
+                "-pix_fmt",
+                "yuv420p",
                 "-c:a",
                 "aac",
                 "-b:a",
@@ -319,6 +325,8 @@ def concat_videos_scale(
                 "veryfast",
                 "-crf",
                 "20",
+                "-pix_fmt",
+                "yuv420p",
                 "-movflags",
                 "+faststart",
                 out_path,
