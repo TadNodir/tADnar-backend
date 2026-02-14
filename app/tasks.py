@@ -271,6 +271,7 @@ def render_project_job(job_id: str) -> None:
                     if not enable_voiceover:
                         raise RuntimeError("Voiceover disabled by ENABLE_VOICEOVER")
                     duration_sec = measure_duration(final_path)
+                    target_voice_duration = max(2.0, duration_sec - 0.5)
                     silent_path = os.path.join(tmp_dir, f"silent-{uuid.uuid4().hex}.mp4")
                     strip_started = time.time()
                     strip_audio(final_path, silent_path)
@@ -288,7 +289,7 @@ def render_project_job(job_id: str) -> None:
                     }
 
                     script_started = time.time()
-                    script_obj = generate_ad_script(company_info, duration_sec)
+                    script_obj = generate_ad_script(company_info, target_voice_duration)
                     logger.info("Render job %s script generation %.2fs", job_id, time.time() - script_started)
                     script_text = script_obj["script"]
                     script_path = os.path.join(output_dir, f"{project.id}_{uuid.uuid4().hex}_ad_script.txt")
@@ -302,9 +303,9 @@ def render_project_job(job_id: str) -> None:
                     voice_path = tts_meta["audio_path"]
                     voice_duration = measure_duration(voice_path)
 
-                    if voice_duration > duration_sec + 0.5:
+                    if voice_duration > target_voice_duration:
                         script_started = time.time()
-                        shortened = generate_ad_script(company_info, max(4.0, duration_sec - 1.0))
+                        shortened = generate_ad_script(company_info, max(4.0, target_voice_duration - 1.0))
                         logger.info("Render job %s script regen %.2fs", job_id, time.time() - script_started)
                         script_text = shortened["script"]
                         with open(script_path, "w", encoding="utf-8") as f:
@@ -334,7 +335,7 @@ def render_project_job(job_id: str) -> None:
                         target_lufs=target_lufs,
                         ducking_db=ducking_db,
                         music_gain_db=music_gain_db,
-                        duration_sec=duration_sec,
+                        duration_sec=target_voice_duration,
                     )
                     logger.info("Render job %s ffmpeg mix %.2fs", job_id, time.time() - mix_started)
 

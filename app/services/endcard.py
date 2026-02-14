@@ -105,7 +105,7 @@ def build_endcard_video(
         filter_parts.append(f"[{input_video}][logo]overlay=(main_w-overlay_w)/2:220[base]")
         input_video = "base"
 
-    line_y = 700 if logo_path else 420
+    line_y = 780 if logo_path else 420
     line_gap = 62
     text_blocks = [(company_line, 52)]
     if website_line:
