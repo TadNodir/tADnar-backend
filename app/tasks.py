@@ -271,7 +271,8 @@ def render_project_job(job_id: str, voiceover_text: Optional[str] = None) -> Non
                     if not enable_voiceover:
                         raise RuntimeError("Voiceover disabled by ENABLE_VOICEOVER")
                     duration_sec = measure_duration(final_path)
-                    target_voice_duration = max(2.0, duration_sec - 0.5)
+                    # Keep a clear visual tail at the end (logo/end-card breathing room).
+                    target_voice_duration = max(2.0, duration_sec - 2.5)
                     silent_path = os.path.join(tmp_dir, f"silent-{uuid.uuid4().hex}.mp4")
                     strip_started = time.time()
                     strip_audio(final_path, silent_path)

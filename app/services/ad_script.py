@@ -32,7 +32,8 @@ def _format_company(company: dict) -> str:
 
 
 def build_ad_script_prompt(company: dict, duration_sec: float, tone: str, cta: str) -> str:
-    target_words = max(8, int(duration_sec * 2.4))
+    # Slightly conservative speaking rate so VO lands comfortably before video end.
+    target_words = max(8, int(duration_sec * 2.15))
     lower = int(target_words * 0.9)
     upper = int(target_words * 1.1)
     rules = (
