@@ -11,19 +11,37 @@ ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "").strip()
 ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "21m00Tcm4TlvDq8ikWAM")
 ELEVENLABS_MODEL_ID = os.getenv("ELEVENLABS_MODEL_ID", "eleven_multilingual_v2")
 VOICE_SETTINGS_JSON = os.getenv("ELEVENLABS_VOICE_SETTINGS_JSON", "").strip()
+ELEVENLABS_SPEED = os.getenv("ELEVENLABS_SPEED", "0.9").strip()
 
 
 class ElevenLabsError(RuntimeError):
     pass
 
 
+def _parse_speed() -> float:
+    try:
+        speed = float(ELEVENLABS_SPEED)
+    except Exception:
+        speed = 0.9
+    return max(0.7, min(1.2, speed))
+
+
 def _voice_settings() -> dict:
+    speed = _parse_speed()
     if VOICE_SETTINGS_JSON:
         try:
-            return json.loads(VOICE_SETTINGS_JSON)
+            settings = json.loads(VOICE_SETTINGS_JSON)
+            settings.setdefault("speed", speed)
+            return settings
         except Exception:
             return {}
-    return {"stability": 0.5, "similarity_boost": 0.5, "style": 0.0, "use_speaker_boost": True}
+    return {
+        "stability": 0.5,
+        "similarity_boost": 0.5,
+        "style": 0.0,
+        "use_speaker_boost": True,
+        "speed": speed,
+    }
 
 
 def _headers() -> dict:

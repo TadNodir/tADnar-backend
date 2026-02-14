@@ -138,7 +138,6 @@ def mix_voiceover(
         "aac",
         "-b:a",
         "192k",
-        "-shortest",
         "-movflags",
         "+faststart",
         out_path,

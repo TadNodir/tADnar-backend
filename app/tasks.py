@@ -16,7 +16,12 @@ from .db import db_session
 from .models import Job, Project, Segment
 from .storage import is_r2_configured, upload_file
 from .services.logodev import resolve_logo
-from .services.endcard import build_endcard_video, append_endcard_with_transition, concat_fallback
+from .services.endcard import (
+    build_endcard_video,
+    append_endcard_with_transition,
+    concat_fallback,
+    concat_videos_scale,
+)
 from .services.ad_script import generate_ad_script
 from .services.tts_elevenlabs import synthesize_speech
 from .services.audio_post import strip_audio, measure_duration, loop_or_trim_audio, mix_voiceover
@@ -244,12 +249,21 @@ def render_project_job(job_id: str, voiceover_text: Optional[str] = None) -> Non
                         )
                     except Exception as exc:
                         logger.warning("End-card xfade failed; trying concat. err=%s", exc)
-                        final_path = concat_fallback(
-                            ffmpeg_path=ffmpeg_path,
-                            main_video_path=output_path,
-                            endcard_path=endcard_clip,
-                            out_path=with_endcard_path,
-                        )
+                        try:
+                            final_path = concat_fallback(
+                                ffmpeg_path=ffmpeg_path,
+                                main_video_path=output_path,
+                                endcard_path=endcard_clip,
+                                out_path=with_endcard_path,
+                            )
+                        except Exception as concat_exc:
+                            logger.warning("End-card concat failed; trying video-only concat. err=%s", concat_exc)
+                            final_path = concat_videos_scale(
+                                ffmpeg_path=ffmpeg_path,
+                                clips=[output_path, endcard_clip],
+                                out_path=with_endcard_path,
+                                scale="1920:1080",
+                            )
                     if not os.path.isfile(final_path):
                         final_path = output_path
                     logger.info("Render job %s endcard_final=%s", job_id, final_path)
