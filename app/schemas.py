@@ -81,6 +81,7 @@ class RenderRequest(BaseModel):
     keep_generated_audio: Optional[bool] = True
     music_path: Optional[str] = None
     voiceover_path: Optional[str] = None
+    voiceover_text: Optional[str] = None
     dry_run: Optional[bool] = False
 
 

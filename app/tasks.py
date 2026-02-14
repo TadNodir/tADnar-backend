@@ -159,7 +159,7 @@ def _pick_music_track(project_id: str) -> Optional[str]:
     return tracks[idx]
 
 
-def render_project_job(job_id: str) -> None:
+def render_project_job(job_id: str, voiceover_text: Optional[str] = None) -> None:
     with db_session() as session:
         job = session.get(Job, job_id)
         if not job:
@@ -288,12 +288,23 @@ def render_project_job(job_id: str) -> None:
                         "cta": project.offer_cta or "Learn more",
                     }
 
-                    script_started = time.time()
-                    script_obj = generate_ad_script(company_info, target_voice_duration)
-                    logger.info("Render job %s script generation %.2fs", job_id, time.time() - script_started)
-                    script_text = script_obj["script"]
+                    script_text = (voiceover_text or "").strip()
+                    script_obj = {}
+                    latest_script_path = os.path.join(output_dir, f"{project.id}_latest_ad_script.txt")
+                    if not script_text and os.path.isfile(latest_script_path):
+                        with open(latest_script_path, "r", encoding="utf-8") as f:
+                            script_text = f.read().strip()
+
+                    if not script_text:
+                        script_started = time.time()
+                        script_obj = generate_ad_script(company_info, target_voice_duration)
+                        logger.info("Render job %s script generation %.2fs", job_id, time.time() - script_started)
+                        script_text = script_obj["script"]
+
                     script_path = os.path.join(output_dir, f"{project.id}_{uuid.uuid4().hex}_ad_script.txt")
                     with open(script_path, "w", encoding="utf-8") as f:
+                        f.write(script_text)
+                    with open(latest_script_path, "w", encoding="utf-8") as f:
                         f.write(script_text)
 
                     voice_tmp = os.path.join(tmp_dir, f"voice-{uuid.uuid4().hex}.mp3")
@@ -303,12 +314,14 @@ def render_project_job(job_id: str) -> None:
                     voice_path = tts_meta["audio_path"]
                     voice_duration = measure_duration(voice_path)
 
-                    if voice_duration > target_voice_duration:
+                    if voice_duration > target_voice_duration and not voiceover_text:
                         script_started = time.time()
                         shortened = generate_ad_script(company_info, max(4.0, target_voice_duration - 1.0))
                         logger.info("Render job %s script regen %.2fs", job_id, time.time() - script_started)
                         script_text = shortened["script"]
                         with open(script_path, "w", encoding="utf-8") as f:
+                            f.write(script_text)
+                        with open(latest_script_path, "w", encoding="utf-8") as f:
                             f.write(script_text)
                         tts_started = time.time()
                         tts_meta = synthesize_speech(script_text, voice_tmp)

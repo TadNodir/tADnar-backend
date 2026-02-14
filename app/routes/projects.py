@@ -376,5 +376,5 @@ async def render_project(project_id: str, req: RenderRequest = RenderRequest()):
 
     queue = get_queue()
     logger.info("Enqueue render job_id=%s project_id=%s", job_id, project_id)
-    queue.enqueue("app.tasks.render_project_job", job_id, job_id=job_id)
+    queue.enqueue("app.tasks.render_project_job", job_id, job_id=job_id, voiceover_text=req.voiceover_text)
     return {"job_id": job_id}

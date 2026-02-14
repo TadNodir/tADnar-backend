@@ -73,6 +73,7 @@ POST /projects/{project_id}/render
   "keep_generated_audio": true,
   "music_path": "data/assets/music.mp3",
   "voiceover_path": "data/assets/vo.mp3",
+  "voiceover_text": "Optional custom voiceover script",
   "dry_run": false
 }
 ```
