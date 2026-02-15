@@ -32,15 +32,16 @@ def _format_company(company: dict) -> str:
 
 
 def build_ad_script_prompt(company: dict, duration_sec: float, tone: str, cta: str) -> str:
-    # Slightly conservative speaking rate so VO lands comfortably before video end.
-    target_words = max(8, int(duration_sec * 2.15))
-    lower = int(target_words * 0.9)
-    upper = int(target_words * 1.1)
+    # Conservative speaking rate + tighter range to avoid TTS overflow.
+    target_words = max(8, int(duration_sec * 1.95))
+    lower = int(target_words * 0.92)
+    upper = int(target_words * 1.04)
     rules = (
         "Write a short voiceover script for a video ad. Output only the script text.\n"
         f"Target length: {target_words} words (acceptable range {lower}-{upper}).\n"
         f"Tone: {tone}.\n"
         "Use short sentences. Avoid unverifiable superlatives or pricing claims.\n"
+        "End with a complete sentence and a clear closing line.\n"
         "Include company name once near the beginning.\n"
         "Include the website once near the end.\n"
         "If key offer is provided, mention it once.\n"
@@ -103,3 +104,17 @@ def generate_ad_script(company: dict, duration_sec: float, tone: Optional[str] =
         "alt_ctas": alt_ctas,
         "elapsed_sec": round(time.time() - started, 2),
     }
+
+
+def shorten_script_to_duration(script: str, duration_sec: float) -> str:
+    prompt = (
+        "Rewrite this ad voiceover so it fits the duration while preserving the message. "
+        "Output only the rewritten script text.\n"
+        "Requirements:\n"
+        f"- Target duration: {duration_sec:.2f} seconds\n"
+        "- Keep a professional tone\n"
+        "- End with a complete sentence\n"
+        "- Keep company name and website mention if present\n\n"
+        f"Original script:\n{script}"
+    )
+    return _openai_chat(prompt, OPENAI_SCRIPT_MODEL)

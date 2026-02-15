@@ -22,7 +22,7 @@ from .services.endcard import (
     concat_fallback,
     concat_videos_scale,
 )
-from .services.ad_script import generate_ad_script
+from .services.ad_script import generate_ad_script, shorten_script_to_duration
 from .services.tts_elevenlabs import synthesize_speech
 from .services.audio_post import strip_audio, measure_duration, loop_or_trim_audio, mix_voiceover
 
@@ -285,8 +285,14 @@ def render_project_job(job_id: str, voiceover_text: Optional[str] = None) -> Non
                     if not enable_voiceover:
                         raise RuntimeError("Voiceover disabled by ENABLE_VOICEOVER")
                     duration_sec = measure_duration(final_path)
-                    # Keep a clear visual tail at the end (logo/end-card breathing room).
-                    target_voice_duration = max(2.0, duration_sec - 2.5)
+                    # Always target the actual final video length, with a 2s tail at the end.
+                    target_voice_duration = max(2.0, duration_sec - 2.0)
+                    logger.info(
+                        "Render job %s final_video_duration=%.2fs target_voice_duration=%.2fs",
+                        job_id,
+                        duration_sec,
+                        target_voice_duration,
+                    )
                     silent_path = os.path.join(tmp_dir, f"silent-{uuid.uuid4().hex}.mp4")
                     strip_started = time.time()
                     strip_audio(final_path, silent_path)
@@ -323,25 +329,39 @@ def render_project_job(job_id: str, voiceover_text: Optional[str] = None) -> Non
                         f.write(script_text)
 
                     voice_tmp = os.path.join(tmp_dir, f"voice-{uuid.uuid4().hex}.mp3")
-                    tts_started = time.time()
-                    tts_meta = synthesize_speech(script_text, voice_tmp)
-                    logger.info("Render job %s TTS %.2fs", job_id, time.time() - tts_started)
-                    voice_path = tts_meta["audio_path"]
-                    voice_duration = measure_duration(voice_path)
-
-                    if voice_duration > target_voice_duration and not voiceover_text:
+                    voice_path = ""
+                    tts_meta = {}
+                    # Retry synthesis with progressively shorter rewrites to avoid hard audio cutoffs.
+                    for attempt in range(3):
+                        tts_started = time.time()
+                        tts_meta = synthesize_speech(script_text, voice_tmp)
+                        logger.info(
+                            "Render job %s TTS attempt %s %.2fs",
+                            job_id,
+                            attempt + 1,
+                            time.time() - tts_started,
+                        )
+                        voice_path = tts_meta["audio_path"]
+                        voice_duration = measure_duration(voice_path)
+                        if voice_duration <= target_voice_duration - 0.1:
+                            break
                         script_started = time.time()
-                        shortened = generate_ad_script(company_info, max(4.0, target_voice_duration - 1.0))
-                        logger.info("Render job %s script regen %.2fs", job_id, time.time() - script_started)
-                        script_text = shortened["script"]
+                        shorter_target = max(3.5, target_voice_duration - (0.6 + attempt * 0.4))
+                        if voiceover_text:
+                            script_text = shorten_script_to_duration(script_text, shorter_target)
+                        else:
+                            shortened = generate_ad_script(company_info, shorter_target)
+                            script_text = shortened["script"]
+                        logger.info(
+                            "Render job %s script shorten attempt %s %.2fs",
+                            job_id,
+                            attempt + 1,
+                            time.time() - script_started,
+                        )
                         with open(script_path, "w", encoding="utf-8") as f:
                             f.write(script_text)
                         with open(latest_script_path, "w", encoding="utf-8") as f:
                             f.write(script_text)
-                        tts_started = time.time()
-                        tts_meta = synthesize_speech(script_text, voice_tmp)
-                        logger.info("Render job %s TTS regen %.2fs", job_id, time.time() - tts_started)
-                        voice_path = tts_meta["audio_path"]
 
                     music_track = _pick_music_track(project.id)
                     music_path = None
