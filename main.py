@@ -291,41 +291,54 @@ async def resolve_brand_via_searchapi(q: str) -> ResolvedBusiness:
         "confidence": "medium",
     }
 
-    if knowledge_graph:
-        picked["name"] = knowledge_graph.get("title") or knowledge_graph.get("name")
-        picked["website"] = knowledge_graph.get("website")
-        picked["phone"] = knowledge_graph.get("phone")
-        picked["address"] = knowledge_graph.get("address")
-        picked["category"] = knowledge_graph.get("type") or knowledge_graph.get("category")
-        picked["description"] = knowledge_graph.get("description")
-        rating = knowledge_graph.get("rating")
-        reviews = knowledge_graph.get("reviews") or knowledge_graph.get("review_count")
-        try:
-            picked["rating"] = float(rating) if rating is not None else None
-        except Exception:
-            picked["rating"] = None
-        try:
-            picked["reviews"] = int(reviews) if reviews is not None else None
-        except Exception:
-            picked["reviews"] = None
+    # Primary source: first valid organic result.
+    first_organic = None
+    for item in organic_results:
+        if not isinstance(item, dict):
+            continue
+        if item.get("title") or item.get("link") or item.get("snippet"):
+            first_organic = item
+            break
 
-        if not picked["website"] and organic_results:
-            picked["website"] = organic_results[0].get("link")
-            picked["description"] = picked["description"] or organic_results[0].get("snippet")
-            picked["name"] = picked["name"] or organic_results[0].get("title")
-    else:
-        if not organic_results:
-            raise HTTPException(status_code=404, detail="No results found")
-        first = organic_results[0]
-        picked["name"] = first.get("title")
-        picked["website"] = first.get("link")
-        picked["description"] = first.get("snippet")
+    if first_organic:
+        picked["name"] = first_organic.get("title") or first_organic.get("source")
+        picked["website"] = first_organic.get("link")
+        picked["description"] = first_organic.get("snippet")
+        picked["domain"] = first_organic.get("domain")
+        picked["confidence"] = "high"
+    elif not knowledge_graph:
+        raise HTTPException(status_code=404, detail="No results found")
+
+    # Secondary fallback: knowledge_graph only when organic is missing fields.
+    if not picked["name"]:
+        picked["name"] = knowledge_graph.get("title") or knowledge_graph.get("name")
+    if not picked["website"]:
+        picked["website"] = knowledge_graph.get("website")
+    if not picked["description"]:
+        picked["description"] = knowledge_graph.get("description")
+    if not picked["category"]:
+        picked["category"] = knowledge_graph.get("type") or knowledge_graph.get("category")
+    if not picked["phone"]:
+        picked["phone"] = knowledge_graph.get("phone")
+    if not picked["address"]:
+        picked["address"] = knowledge_graph.get("address")
+
+    rating = knowledge_graph.get("rating")
+    reviews = knowledge_graph.get("reviews") or knowledge_graph.get("review_count")
+    try:
+        picked["rating"] = float(rating) if rating is not None else None
+    except Exception:
+        picked["rating"] = None
+    try:
+        picked["reviews"] = int(reviews) if reviews is not None else None
+    except Exception:
+        picked["reviews"] = None
 
     if not picked["website"] and is_url_or_domain(q):
         picked["website"] = q if q.startswith(("http://", "https://")) else f"https://{q}"
 
-    picked["domain"] = parse_domain(picked["website"]) or (parse_domain(q) if is_url_or_domain(q) else None)
-    if knowledge_graph or (picked["domain"] and is_url_or_domain(q) and picked["domain"] == parse_domain(q)):
+    picked["domain"] = picked["domain"] or parse_domain(picked["website"]) or (parse_domain(q) if is_url_or_domain(q) else None)
+    if first_organic or (picked["domain"] and is_url_or_domain(q) and picked["domain"] == parse_domain(q)):
         picked["confidence"] = "high"
 
     if knowledge_graph and knowledge_graph.get("email"):
